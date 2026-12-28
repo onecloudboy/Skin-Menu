@@ -4,7 +4,7 @@ Client-side Fabric mod for Minecraft 26.2 that updates the vanilla Skin Customiz
 
 ## Features
 
-- Replaces the vanilla `Options > Skin Customization` screen with a tabbed layout: `Skin`, `Cape`, and `Parts`.
+- Replaces the vanilla `Options > Skin Customization` screen with a tabbed layout: `Skin`, `Cape`, and `Options`.
 - Interactive 3D player preview with mouse drag rotation and `Front` / `Back` buttons that live-reflects outer skin layers, model type, and capes.
 - Skin management:
   - Import 64x64 or 64x32 PNG files via the native file picker or by dragging and dropping files onto the screen.
@@ -17,7 +17,7 @@ Client-side Fabric mod for Minecraft 26.2 that updates the vanilla Skin Customiz
 - Cape management:
   - Fetches all capes owned on your account and shows cape thumbnails.
   - Equip any owned cape or hide your active cape directly in-game.
-- Keeps all vanilla `Parts` toggles (Cape, Jacket, Sleeves, Pants Legs, Hat, and Main Hand).
+- Organizes the `Options` tab with a `Parts` sub-section containing all vanilla toggles (Cape, Jacket, Sleeves, Pants Legs, Hat, and Main Hand), plus a `Cape` sub-section with `Cape on Elytra Only` to automatically toggle the vanilla Cape part based on whether an elytra is equipped.
 - Gracefully handles offline sessions by allowing local skin previews without crashing or spamming errors.
 
 ## Requirements

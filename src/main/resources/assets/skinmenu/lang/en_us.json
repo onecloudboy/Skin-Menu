@@ -1,7 +1,12 @@
 {
   "skinmenu.tab.skin": "Skin",
   "skinmenu.tab.cape": "Cape",
-  "skinmenu.tab.parts": "Parts",
+  "skinmenu.tab.parts": "Options",
+  "skinmenu.options.section.parts": "Parts",
+  "skinmenu.options.section.cape": "Cape",
+  "skinmenu.options.elytra_only_cape": "Cape on Elytra Only",
+  "skinmenu.options.elytra_only_cape.tooltip": "Automatically turns your Cape part ON while wearing an elytra and OFF when you take it off so other players see the change too.",
+  "skinmenu.options.cape_managed_tooltip": "Controlled by Cape on Elytra Only.",
   "skinmenu.preview.hint": "Drag to rotate",
   "skinmenu.preview.front": "Front",
   "skinmenu.preview.back": "Back",

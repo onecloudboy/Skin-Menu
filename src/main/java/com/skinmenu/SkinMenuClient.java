@@ -5,12 +5,20 @@ import com.skinmenu.api.ProfileData;
 import com.skinmenu.storage.SkinCache;
 import com.skinmenu.storage.SkinCache.RecordResult;
 import com.skinmenu.storage.SkinLibrary;
+import com.skinmenu.storage.SkinMenuSettings;
 import com.skinmenu.texture.LocalSkinManager;
 import net.fabricmc.api.ClientModInitializer;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.Options;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.ClientAsset;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.player.PlayerModelPart;
 import net.minecraft.world.entity.player.PlayerModelType;
 import net.minecraft.world.entity.player.PlayerSkin;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -32,6 +40,7 @@ public final class SkinMenuClient implements ClientModInitializer {
     private static MinecraftServicesClient servicesClient;
     private static SkinLibrary skinLibrary;
     private static SkinCache skinCache;
+    private static SkinMenuSettings settings;
     private static LocalSkinManager localSkinManager;
 
     @Override
@@ -42,7 +51,7 @@ public final class SkinMenuClient implements ClientModInitializer {
     }
 
     private static void ensureInitialized() {
-        if (servicesClient != null && skinLibrary != null && skinCache != null && localSkinManager != null) {
+        if (servicesClient != null && skinLibrary != null && skinCache != null && settings != null && localSkinManager != null) {
             return;
         }
         Path configDir = Minecraft.getInstance().gameDirectory.toPath().resolve("config").resolve(MOD_ID);
@@ -54,6 +63,9 @@ public final class SkinMenuClient implements ClientModInitializer {
         }
         if (skinCache == null) {
             skinCache = new SkinCache(configDir);
+        }
+        if (settings == null) {
+            settings = new SkinMenuSettings(configDir);
         }
         if (localSkinManager == null) {
             localSkinManager = new LocalSkinManager();
@@ -75,9 +87,61 @@ public final class SkinMenuClient implements ClientModInitializer {
         return skinCache;
     }
 
+    public static SkinMenuSettings settings() {
+        ensureInitialized();
+        return settings;
+    }
+
     public static LocalSkinManager skinManager() {
         ensureInitialized();
         return localSkinManager;
+    }
+
+    public static void setElytraOnlyCape(boolean enabled, Options options) {
+        if (options == null) {
+            return;
+        }
+        Minecraft minecraft = Minecraft.getInstance();
+        if (enabled) {
+            settings().enableElytraOnlyCape(options.isModelPartEnabled(PlayerModelPart.CAPE));
+            if (minecraft != null && minecraft.player != null) {
+                syncElytraCape(minecraft.player);
+            }
+        } else {
+            Boolean restore = settings().disableElytraOnlyCape();
+            if (restore != null) {
+                options.setModelPart(PlayerModelPart.CAPE, restore);
+                options.save();
+                if (minecraft != null && minecraft.player != null && minecraft.player.connection != null) {
+                    options.broadcastOptions();
+                }
+            }
+        }
+    }
+
+    public static void syncElytraCape(LocalPlayer player) {
+        if (player == null || !settings().elytraOnlyCape()) {
+            return;
+        }
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft == null || minecraft.options == null) {
+            return;
+        }
+        boolean wantCape = isWearingElytra(player);
+        if (minecraft.options.isModelPartEnabled(PlayerModelPart.CAPE) != wantCape) {
+            minecraft.options.setModelPart(PlayerModelPart.CAPE, wantCape);
+            if (player.connection != null) {
+                minecraft.options.broadcastOptions();
+            }
+        }
+    }
+
+    private static boolean isWearingElytra(LocalPlayer player) {
+        ItemStack chest = player.getItemBySlot(EquipmentSlot.CHEST);
+        if (chest.isEmpty()) {
+            return false;
+        }
+        return chest.is(Items.ELYTRA) || chest.get(DataComponents.GLIDER) != null;
     }
 
     public static long currentRevision() {

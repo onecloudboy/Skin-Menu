@@ -10,6 +10,7 @@ import com.skinmenu.api.ProfileData.SkinInfo;
 import com.skinmenu.storage.CachedSkinEntry;
 import com.skinmenu.storage.SkinCache;
 import com.skinmenu.storage.SkinEntry;
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.Options;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
@@ -82,6 +83,8 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
 
     private static final String CURRENT_SKIN_ID = "__current__";
     private static final String NO_CAPE_ID = "__none__";
+    private static final Component OPTION_ON_GREEN = CommonComponents.OPTION_ON.copy().withStyle(ChatFormatting.GREEN);
+    private static final Component OPTION_OFF_RED = CommonComponents.OPTION_OFF.copy().withStyle(ChatFormatting.RED);
 
     private static final int COLOR_WHITE = 0xFFFFFFFF;
     private static final int COLOR_LABEL = 0xFFE0E0E0;
@@ -150,6 +153,11 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     private int listY;
     private int listW;
     private int listH;
+    private int optionsInnerX;
+    private int optionsInnerW;
+    private int partsHeaderY;
+    private int optionsDividerY;
+    private int capeSectionHeaderY;
 
     // Widgets
     private SkinPreviewWidget previewWidget;
@@ -164,6 +172,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     private Button folderButton;
     private Button applyCapeButton;
     private Button refreshCapeButton;
+    private CycleButton<Boolean> capePartButton;
 
     public SkinMenuScreen(Screen lastScreen, Options options) {
         super(lastScreen, options);
@@ -198,6 +207,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         this.folderButton = null;
         this.applyCapeButton = null;
         this.refreshCapeButton = null;
+        this.capePartButton = null;
 
         this.savedSkins = SkinMenuClient.library().getEntries();
         this.cachedSkins = SkinMenuClient.cache().getEntries();
@@ -216,6 +226,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 this::buildPreviewSkin
         ));
         this.previewWidget.setAngles(this.savedYaw, this.savedPitch);
+        this.previewWidget.setForceShowCape(this.activeTab == Tab.CAPE);
 
         int viewBtnGap = 4;
         int viewBtnW = (this.previewW - viewBtnGap) / 2;
@@ -345,34 +356,104 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     }
 
     private void initPartsTabControls() {
-        int colGap = 6;
-        int rowGap = 4;
-        int btnW = (this.rightW - colGap) / 2;
-        int rightBtnW = this.rightW - btnW - colGap;
+        int padX;
+        int padY;
+        int colGap = 4;
+        int rowGap;
+        int labelGap;
+        int dividerGap;
+        if (this.listH >= 173) {
+            padX = 8;
+            padY = 8;
+            rowGap = 4;
+            labelGap = 5;
+            dividerGap = 8;
+        } else if (this.listH >= 160) {
+            padX = 6;
+            padY = 6;
+            rowGap = 3;
+            labelGap = 4;
+            dividerGap = 6;
+        } else {
+            padX = 5;
+            padY = 3;
+            rowGap = 2;
+            labelGap = 2;
+            dividerGap = 3;
+        }
+
+        int labelH = this.font.lineHeight;
+        this.optionsInnerX = this.listX + padX;
+        this.optionsInnerW = this.listW - padX * 2;
+        this.partsHeaderY = this.panelTop + padY;
+        int gridTop = this.partsHeaderY + labelH + labelGap;
+
+        int btnW = (this.optionsInnerW - colGap) / 2;
+        int rightBtnW = this.optionsInnerW - btnW - colGap;
 
         int index = 0;
         for (PlayerModelPart part : PlayerModelPart.values()) {
             int col = index % 2;
             int row = index / 2;
-            int bx = this.rightX + (col == 0 ? 0 : btnW + colGap);
-            int by = this.panelTop + row * (20 + rowGap);
+            int bx = this.optionsInnerX + (col == 0 ? 0 : btnW + colGap);
+            int by = gridTop + row * (20 + rowGap);
             int bw = col == 0 ? btnW : rightBtnW;
-            CycleButton<Boolean> button = CycleButton.onOffBuilder(this.options.isModelPartEnabled(part))
+            CycleButton<Boolean> button = coloredOnOffBuilder(this.options.isModelPartEnabled(part))
                     .create(bx, by, bw, 20, part.getName(), (cycleButton, value) -> this.options.setModelPart(part, value));
             addRenderableWidget(button);
+            if (part == PlayerModelPart.CAPE) {
+                this.capePartButton = button;
+            }
             index++;
         }
 
         int col = index % 2;
         int row = index / 2;
-        int bx = this.rightX + (col == 0 ? 0 : btnW + colGap);
-        int by = this.panelTop + row * (20 + rowGap);
+        int bx = this.optionsInnerX + (col == 0 ? 0 : btnW + colGap);
+        int by = gridTop + row * (20 + rowGap);
         int bw = col == 0 ? btnW : rightBtnW;
         var mainHandWidget = this.options.mainHand().createButton(this.options);
         mainHandWidget.setPosition(bx, by);
         mainHandWidget.setWidth(bw);
         mainHandWidget.setHeight(20);
         addRenderableWidget(mainHandWidget);
+
+        int gridBottom = gridTop + 4 * 20 + 3 * rowGap;
+        this.optionsDividerY = gridBottom + dividerGap;
+        this.capeSectionHeaderY = this.optionsDividerY + 1 + dividerGap;
+        int capeToggleY = this.capeSectionHeaderY + labelH + labelGap;
+
+        CycleButton<Boolean> elytraCapeToggle = coloredOnOffBuilder(SkinMenuClient.settings().elytraOnlyCape())
+                .withTooltip(value -> Tooltip.create(Component.translatable("skinmenu.options.elytra_only_cape.tooltip")))
+                .create(
+                        this.optionsInnerX,
+                        capeToggleY,
+                        this.optionsInnerW,
+                        20,
+                        Component.translatable("skinmenu.options.elytra_only_cape"),
+                        (cycleButton, value) -> {
+                            SkinMenuClient.setElytraOnlyCape(value, this.options);
+                            updateCapePartButtonState();
+                        }
+                );
+        addRenderableWidget(elytraCapeToggle);
+        updateCapePartButtonState();
+    }
+
+    private static CycleButton.Builder<Boolean> coloredOnOffBuilder(boolean initialValue) {
+        return CycleButton.booleanBuilder(OPTION_ON_GREEN, OPTION_OFF_RED, initialValue);
+    }
+
+    private void updateCapePartButtonState() {
+        if (this.capePartButton == null) {
+            return;
+        }
+        boolean autoManaged = SkinMenuClient.settings().elytraOnlyCape();
+        this.capePartButton.setValue(this.options.isModelPartEnabled(PlayerModelPart.CAPE));
+        this.capePartButton.active = !autoManaged;
+        this.capePartButton.setTooltip(autoManaged
+                ? Tooltip.create(Component.translatable("skinmenu.options.cape_managed_tooltip"))
+                : null);
     }
 
     private void switchTab(Tab tab) {
@@ -1361,7 +1442,14 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         } else if (this.activeTab == Tab.CAPE) {
             renderCapeList(graphics, mouseX, mouseY);
         } else {
-            graphics.fill(this.rightX, this.panelTop - 2, this.rightX + this.rightW, this.contentBottom, 0x33000000);
+            graphics.fill(this.listX, this.panelTop, this.listX + this.listW, this.panelTop + this.listH, COLOR_PANEL_BG);
+            graphics.outline(this.listX, this.panelTop, this.listW, this.listH, COLOR_PANEL_BORDER);
+            graphics.text(this.font, Component.translatable("skinmenu.options.section.parts"),
+                    this.optionsInnerX, this.partsHeaderY, COLOR_LABEL, false);
+            graphics.fill(this.optionsInnerX, this.optionsDividerY, this.optionsInnerX + this.optionsInnerW,
+                    this.optionsDividerY + 1, COLOR_PANEL_BORDER);
+            graphics.text(this.font, Component.translatable("skinmenu.options.section.cape"),
+                    this.optionsInnerX, this.capeSectionHeaderY, COLOR_LABEL, false);
         }
 
         super.extractRenderState(graphics, mouseX, mouseY, partialTick);

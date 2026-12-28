@@ -44,6 +44,7 @@ public final class SkinPreviewWidget extends AbstractWidget {
     private float targetYaw = FRONT_YAW;
     private float pitch = DEFAULT_PITCH;
     private float targetPitch = DEFAULT_PITCH;
+    private boolean forceShowCape;
     private final long startTimeNanos = System.nanoTime();
 
     public SkinPreviewWidget(int x, int y, int width, int height, Options options, Supplier<PlayerSkin> skinSupplier) {
@@ -75,6 +76,10 @@ public final class SkinPreviewWidget extends AbstractWidget {
         this.targetYaw = yaw;
         this.pitch = Mth.clamp(pitch, -MAX_PITCH, MAX_PITCH);
         this.targetPitch = this.pitch;
+    }
+
+    public void setForceShowCape(boolean forceShowCape) {
+        this.forceShowCape = forceShowCape;
     }
 
     @Override
@@ -125,7 +130,7 @@ public final class SkinPreviewWidget extends AbstractWidget {
             this.renderState.capeFlap = capeFlap;
             this.renderState.capeLean = 0.0f;
             this.renderState.capeLean2 = 0.0f;
-            this.renderState.showCape = this.options.isModelPartEnabled(PlayerModelPart.CAPE);
+            this.renderState.showCape = this.forceShowCape || this.options.isModelPartEnabled(PlayerModelPart.CAPE);
             this.renderState.showJacket = this.options.isModelPartEnabled(PlayerModelPart.JACKET);
             this.renderState.showLeftSleeve = this.options.isModelPartEnabled(PlayerModelPart.LEFT_SLEEVE);
             this.renderState.showRightSleeve = this.options.isModelPartEnabled(PlayerModelPart.RIGHT_SLEEVE);
