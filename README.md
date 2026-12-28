@@ -13,7 +13,6 @@ Client-side Fabric mod for Minecraft 26.2 that updates the vanilla Skin Customiz
   - Automatically caches previously worn skin URLs in `config/skinmenu/cache.json` (no PNG files downloaded to disk, no entry cap) on startup, world/server join, opening Skin Customization, and applying a skin, including skins changed outside the mod.
   - Supports deleting both saved and cached skins from the menu.
   - Uploads skins directly through the official Minecraft Services API using your active launcher session token, and updates your local player immediately.
-  - Reset your skin back to default (with a two-click confirmation).
 - Cape management:
   - Fetches all capes owned on your account and shows cape thumbnails.
   - Equip any owned cape or hide your active cape directly in-game.
@@ -38,7 +37,7 @@ Or with the Gradle wrapper if generated:
 ./gradlew build
 ```
 
-Output JAR: `build/libs/skinmenu-1.1.0-26.2.jar`
+Output JAR: `build/libs/skinmenu-1.2.0-26.2.jar`
 
 ## Notes
 

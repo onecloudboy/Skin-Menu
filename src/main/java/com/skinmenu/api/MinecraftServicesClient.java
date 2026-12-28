@@ -34,7 +34,6 @@ public final class MinecraftServicesClient {
     private static final String BASE_URL = "https://api.minecraftservices.com";
     private static final String PROFILE_URL = BASE_URL + "/minecraft/profile";
     private static final String SKINS_URL = BASE_URL + "/minecraft/profile/skins";
-    private static final String ACTIVE_SKIN_URL = BASE_URL + "/minecraft/profile/skins/active";
     private static final String ACTIVE_CAPE_URL = BASE_URL + "/minecraft/profile/capes/active";
     private static final int MAX_TEXTURE_BYTES = 2 * 1024 * 1024;
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
@@ -118,19 +117,6 @@ public final class MinecraftServicesClient {
         }, this.executor).thenCompose(this::sendStringAsync).thenAccept(response -> {
             ensureSuccess(response.statusCode(), response.body());
         }));
-    }
-
-    public CompletableFuture<Void> resetSkin() {
-        return withAuthToken(token -> {
-            HttpRequest request = HttpRequest.newBuilder(URI.create(ACTIVE_SKIN_URL))
-                    .timeout(REQUEST_TIMEOUT)
-                    .header("Authorization", "Bearer " + token)
-                    .DELETE()
-                    .build();
-            return sendStringAsync(request).thenAccept(response -> {
-                ensureSuccess(response.statusCode(), response.body());
-            });
-        });
     }
 
     public CompletableFuture<Void> equipCape(String capeId) {
