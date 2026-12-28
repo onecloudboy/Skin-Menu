@@ -7,7 +7,7 @@ Client-side Fabric mod for Minecraft 26.2 that updates the vanilla Skin Customiz
 - Replaces the vanilla `Options > Skin Customization` screen with a tabbed layout: `Skin`, `Cape`, and `Options`.
 - Interactive 3D player preview with mouse drag rotation and `Front` / `Back` buttons that live-reflects outer skin layers, model type, and capes.
 - Skin management:
-  - Import 64x64 or 64x32 PNG files via the native file picker or by dragging and dropping files onto the screen.
+  - Import 64x64 or 64x32 PNG skins from a local file, direct image URL, or Java Edition player username via `+ Import`, or drag and drop PNG files onto the screen.
   - Auto-detects `Classic` vs `Slim` arm models on import and lets you toggle the model per saved skin.
   - Stores a local skin library under `config/skinmenu/skins/`.
   - Automatically caches previously worn skin URLs in `config/skinmenu/cache.json` (no PNG files downloaded to disk, no entry cap) on startup, world/server join, opening Skin Customization, and applying a skin, including skins changed outside the mod.
@@ -37,7 +37,7 @@ Or with the Gradle wrapper if generated:
 ./gradlew build
 ```
 
-Output JAR: `build/libs/skinmenu-1.2.0-26.2.jar`
+Output JAR: `build/libs/skinmenu-1.3.0-26.2.jar`
 
 ## Notes
 

@@ -15,13 +15,17 @@ import net.minecraft.client.User;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.ConnectException;
+import java.net.InetAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import javax.net.ssl.SSLException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -29,13 +33,24 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 public final class MinecraftServicesClient {
+    public record ResolvedSkin(String name, String variant, String sourceUrl, byte[] pngBytes) {
+    }
+
     private static final String BASE_URL = "https://api.minecraftservices.com";
     private static final String PROFILE_URL = BASE_URL + "/minecraft/profile";
     private static final String SKINS_URL = BASE_URL + "/minecraft/profile/skins";
     private static final String ACTIVE_CAPE_URL = BASE_URL + "/minecraft/profile/capes/active";
+    private static final String MOJANG_PROFILE_BY_NAME_URL = "https://api.mojang.com/users/profiles/minecraft/";
+    private static final String SESSION_PROFILE_URL = "https://sessionserver.mojang.com/session/minecraft/profile/";
+    private static final Pattern USERNAME_PATTERN = Pattern.compile("^[A-Za-z0-9_]{1,16}$");
+    private static final Pattern SCHEME_PREFIX_PATTERN = Pattern.compile("^[A-Za-z][A-Za-z0-9+.-]*://.*");
+    private static final Pattern UNSUPPORTED_COLON_SCHEME_PATTERN =
+            Pattern.compile("^(?i)(file|ftp|ftps|javascript|data|mailto|about|blob|view-source|ws|wss):.*");
     private static final int MAX_TEXTURE_BYTES = 2 * 1024 * 1024;
+    private static final int MAX_IMPORT_SKIN_BYTES = 1024 * 1024;
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(20);
 
@@ -155,6 +170,87 @@ public final class MinecraftServicesClient {
         } catch (ApiException e) {
             return CompletableFuture.failedFuture(e);
         }
+        return downloadBytesAsync(safeUri, MAX_TEXTURE_BYTES, false, false);
+    }
+
+    public CompletableFuture<ResolvedSkin> fetchSkinByUsername(String rawUsername) {
+        String username = rawUsername == null ? "" : rawUsername.trim();
+        if (!USERNAME_PATTERN.matcher(username).matches()) {
+            return CompletableFuture.failedFuture(
+                    new ApiException("Enter a valid Minecraft username (1-16 letters, numbers, or _).", -1, false)
+            );
+        }
+
+        HttpRequest lookupRequest = HttpRequest.newBuilder(URI.create(MOJANG_PROFILE_BY_NAME_URL + username))
+                .timeout(REQUEST_TIMEOUT)
+                .header("Accept", "application/json")
+                .GET()
+                .build();
+
+        return sendStringAsync(lookupRequest).thenCompose(response -> {
+            if (response.statusCode() == 204 || response.statusCode() == 404) {
+                return CompletableFuture.failedFuture(
+                        new ApiException("Player \"" + username + "\" was not found.", 404, false)
+                );
+            }
+            try {
+                ensureSuccess(response.statusCode(), response.body());
+                JsonObject root = JsonParser.parseString(response.body()).getAsJsonObject();
+                String uuid = getString(root, "id", "").trim();
+                String canonicalName = getString(root, "name", username).trim();
+                if (uuid.isEmpty()) {
+                    throw new ApiException("Unexpected profile response from Mojang.", -1, false);
+                }
+                HttpRequest sessionRequest = HttpRequest.newBuilder(URI.create(SESSION_PROFILE_URL + uuid))
+                        .timeout(REQUEST_TIMEOUT)
+                        .header("Accept", "application/json")
+                        .GET()
+                        .build();
+                return sendStringAsync(sessionRequest).thenCompose(sessionResponse -> {
+                    try {
+                        ensureSuccess(sessionResponse.statusCode(), sessionResponse.body());
+                        SkinInfo resolved = parseSessionSkin(sessionResponse.body(), canonicalName);
+                        String normalizedUrl = SkinCache.normalizeTextureUrl(resolved.url());
+                        if (normalizedUrl == null) {
+                            throw new ApiException("Blocked invalid or unexpected skin texture URL.", -1, false);
+                        }
+                        return downloadTexture(normalizedUrl)
+                                .thenApply(bytes -> new ResolvedSkin(canonicalName, resolved.variant(), normalizedUrl, bytes));
+                    } catch (ApiException e) {
+                        return CompletableFuture.failedFuture(e);
+                    }
+                });
+            } catch (ApiException e) {
+                return CompletableFuture.failedFuture(e);
+            } catch (Exception e) {
+                return CompletableFuture.failedFuture(new ApiException("Unexpected response from Mojang.", e));
+            }
+        });
+    }
+
+    public CompletableFuture<ResolvedSkin> downloadSkinFromUrl(String rawUrl) {
+        return CompletableFuture.supplyAsync(() -> {
+            String trimmed = rawUrl == null ? "" : rawUrl.trim();
+            boolean upgradedFromHttp = trimmed.regionMatches(true, 0, "http://", 0, 7);
+            URI safeUri = normalizeAndValidateImportUri(trimmed);
+            return new ImportTarget(safeUri, upgradedFromHttp);
+        }, this.executor).thenCompose(target -> downloadBytesAsync(target.uri(), MAX_IMPORT_SKIN_BYTES, true, target.upgradedFromHttp())
+                .thenApply(bytes -> {
+                    String normalizedMojangUrl = SkinCache.normalizeTextureUrl(target.uri().toString());
+                    String name = deriveSkinNameFromUrl(target.uri());
+                    return new ResolvedSkin(name, null, normalizedMojangUrl, bytes);
+                }));
+    }
+
+    private record ImportTarget(URI uri, boolean upgradedFromHttp) {
+    }
+
+    private CompletableFuture<byte[]> downloadBytesAsync(
+            URI safeUri,
+            int maxBytes,
+            boolean validatePublicTarget,
+            boolean upgradedFromHttp
+    ) {
         HttpRequest request = HttpRequest.newBuilder(safeUri)
                 .timeout(REQUEST_TIMEOUT)
                 .GET()
@@ -164,15 +260,24 @@ public final class MinecraftServicesClient {
                     if (error != null) {
                         Throwable cause = unwrapCause(error);
                         SkinMenuClient.LOGGER.warn("Texture download failed for {}: {}", safeUri, cause.getMessage());
-                        throw new ApiException("Network error while loading texture.", cause);
+                        if (validatePublicTarget && (cause instanceof SSLException || (upgradedFromHttp && cause instanceof ConnectException))) {
+                            throw new ApiException("Could not load that link securely over HTTPS. Check that the site supports HTTPS.", cause);
+                        }
+                        if (upgradedFromHttp && validatePublicTarget) {
+                            throw new ApiException("Could not load that link over HTTPS. Check the link and try again.", cause);
+                        }
+                        throw new ApiException("Network error while loading skin.", cause);
                     }
                     return response;
                 })
                 .thenApplyAsync(response -> {
                     try (InputStream in = response.body()) {
+                        if (validatePublicTarget) {
+                            validatePublicHttpsUri(response.uri().toString());
+                        }
                         if (response.statusCode() < 200 || response.statusCode() >= 300) {
                             SkinMenuClient.LOGGER.warn("Texture download returned HTTP {} for {}", response.statusCode(), safeUri);
-                            throw new ApiException("Failed to download texture (HTTP " + response.statusCode() + ").",
+                            throw new ApiException("Failed to download skin (HTTP " + response.statusCode() + ").",
                                     response.statusCode(), false);
                         }
                         ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -181,8 +286,8 @@ public final class MinecraftServicesClient {
                         int read;
                         while ((read = in.read(buffer)) != -1) {
                             total += read;
-                            if (total > MAX_TEXTURE_BYTES) {
-                                throw new ApiException("Texture response exceeded size limit.", -1, false);
+                            if (total > maxBytes) {
+                                throw new ApiException("Skin file exceeds the size limit (1 MB).", -1, false);
                             }
                             out.write(buffer, 0, read);
                         }
@@ -191,9 +296,131 @@ public final class MinecraftServicesClient {
                         throw e;
                     } catch (IOException e) {
                         SkinMenuClient.LOGGER.warn("Failed reading texture stream for {}: {}", safeUri, e.getMessage());
-                        throw new ApiException("Network error while loading texture.", e);
+                        throw new ApiException("Network error while loading skin.", e);
                     }
                 }, this.executor);
+    }
+
+    private static URI normalizeAndValidateImportUri(String rawUrl) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            throw new ApiException("Enter a direct link to a PNG skin file.", -1, false);
+        }
+        String candidate;
+        if (rawUrl.regionMatches(true, 0, "https://", 0, 8)) {
+            candidate = "https://" + rawUrl.substring(8);
+        } else if (rawUrl.regionMatches(true, 0, "http://", 0, 7)) {
+            candidate = "https://" + rawUrl.substring(7);
+        } else if (SCHEME_PREFIX_PATTERN.matcher(rawUrl).matches()
+                || UNSUPPORTED_COLON_SCHEME_PATTERN.matcher(rawUrl).matches()) {
+            throw new ApiException("Unsupported link format. Only web links to PNG skin files are allowed.", -1, false);
+        } else if (rawUrl.startsWith("//")) {
+            candidate = "https:" + rawUrl;
+        } else {
+            candidate = "https://" + rawUrl;
+        }
+        return validatePublicHttpsUri(candidate);
+    }
+
+    private static URI validatePublicHttpsUri(String rawUrl) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            throw new ApiException("Enter a direct link to a PNG skin file.", -1, false);
+        }
+        URI parsed;
+        try {
+            parsed = URI.create(rawUrl.trim());
+        } catch (IllegalArgumentException e) {
+            throw new ApiException("Enter a valid link to a PNG skin file.", -1, false);
+        }
+        String scheme = parsed.getScheme();
+        if (scheme == null || !"https".equalsIgnoreCase(scheme)) {
+            throw new ApiException("Unsupported link format. Only secure web links are allowed.", -1, false);
+        }
+        if (parsed.getUserInfo() != null && !parsed.getUserInfo().isEmpty()) {
+            throw new ApiException("Links with embedded credentials are not allowed.", -1, false);
+        }
+        String host = parsed.getHost();
+        if (host == null || host.isBlank()) {
+            throw new ApiException("Enter a valid link with a host name.", -1, false);
+        }
+        try {
+            InetAddress[] addresses = InetAddress.getAllByName(host);
+            if (addresses.length == 0) {
+                throw new ApiException("Could not resolve host.", -1, false);
+            }
+            for (InetAddress addr : addresses) {
+                if (addr.isAnyLocalAddress() || addr.isLoopbackAddress() || addr.isLinkLocalAddress()
+                        || addr.isSiteLocalAddress() || addr.isMulticastAddress()) {
+                    throw new ApiException("Local or private network links are not allowed.", -1, false);
+                }
+            }
+        } catch (ApiException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ApiException("Could not resolve host. Check the link and try again.", e);
+        }
+        return parsed;
+    }
+
+    private static SkinInfo parseSessionSkin(String sessionJson, String playerName) {
+        try {
+            JsonObject root = JsonParser.parseString(sessionJson).getAsJsonObject();
+            if (!root.has("properties") || !root.get("properties").isJsonArray()) {
+                throw new ApiException(playerName + " has no custom skin.", -1, false);
+            }
+            for (JsonElement element : root.getAsJsonArray("properties")) {
+                if (!element.isJsonObject()) {
+                    continue;
+                }
+                JsonObject prop = element.getAsJsonObject();
+                if (!"textures".equals(getString(prop, "name", ""))) {
+                    continue;
+                }
+                String encoded = getString(prop, "value", "");
+                String decoded = new String(Base64.getDecoder().decode(encoded), StandardCharsets.UTF_8);
+                JsonObject textureRoot = JsonParser.parseString(decoded).getAsJsonObject();
+                if (!textureRoot.has("textures") || !textureRoot.get("textures").isJsonObject()) {
+                    break;
+                }
+                JsonObject textures = textureRoot.getAsJsonObject("textures");
+                if (!textures.has("SKIN") || !textures.get("SKIN").isJsonObject()) {
+                    break;
+                }
+                JsonObject skin = textures.getAsJsonObject("SKIN");
+                String url = getString(skin, "url", "");
+                if (url.isBlank()) {
+                    break;
+                }
+                String variant = "classic";
+                if (skin.has("metadata") && skin.get("metadata").isJsonObject()) {
+                    String model = getString(skin.getAsJsonObject("metadata"), "model", "classic");
+                    if ("slim".equalsIgnoreCase(model)) {
+                        variant = "slim";
+                    }
+                }
+                return new SkinInfo("", url, variant, true);
+            }
+            throw new ApiException(playerName + " is using a default skin.", -1, false);
+        } catch (ApiException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ApiException("Unexpected skin data from Mojang.", e);
+        }
+    }
+
+    private static String deriveSkinNameFromUrl(URI uri) {
+        String path = uri.getPath();
+        if (path == null || path.isBlank()) {
+            return "Imported Skin";
+        }
+        int slash = path.lastIndexOf('/');
+        String segment = slash >= 0 ? path.substring(slash + 1) : path;
+        int dot = segment.lastIndexOf('.');
+        String base = dot > 0 ? segment.substring(0, dot) : segment;
+        String cleaned = base.replace('_', ' ').replace('-', ' ').trim();
+        if (cleaned.isEmpty()) {
+            return "Imported Skin";
+        }
+        return cleaned.length() > 48 ? cleaned.substring(0, 48).trim() : cleaned;
     }
 
     private static URI normalizeTextureUri(String rawUrl) {

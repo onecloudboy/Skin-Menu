@@ -18,8 +18,6 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.CycleButton;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
-import net.minecraft.client.gui.layouts.LinearLayout;
-import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.options.SkinCustomizationScreen;
 import net.minecraft.client.input.CharacterEvent;
@@ -325,7 +323,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         this.applySkinButton = addRenderableWidget(Button.builder(Component.empty(), btn -> applySelectedSkin())
                 .bounds(this.rightX, row1Y, row1LeftW, BUTTON_HEIGHT)
                 .build());
-        this.importButton = addRenderableWidget(Button.builder(Component.translatable("skinmenu.skin.import"), btn -> openImportDialog())
+        this.importButton = addRenderableWidget(Button.builder(Component.translatable("skinmenu.skin.import"), btn -> openImportPopup())
                 .bounds(this.rightX + row1LeftW + gap, row1Y, row1RightW, BUTTON_HEIGHT)
                 .tooltip(Tooltip.create(Component.translatable("skinmenu.skin.import.tooltip")))
                 .build());
@@ -930,7 +928,52 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         }
     }
 
-    private void openImportDialog() {
+    private void openImportPopup() {
+        if (this.busy || this.minecraft == null || this.fileDialogOpen.get()) {
+            return;
+        }
+        cancelRename();
+        this.minecraft.gui.setScreen(new ImportSkinScreen(this));
+    }
+
+    void onExternalSkinImported(SkinEntry saved, byte[] pngBytes) {
+        if (saved == null) {
+            return;
+        }
+        try {
+            Identifier texId = SkinMenuClient.skinManager().getOrRegisterSkinTexture(skinCacheKey(saved), pngBytes);
+            this.skinTextureIds.put(saved.id(), texId);
+        } catch (IOException e) {
+            SkinMenuClient.LOGGER.warn("Imported skin, but failed to register local preview texture", e);
+        }
+        this.savedSkins = SkinMenuClient.library().getEntries();
+        this.cachedSkins = SkinMenuClient.cache().getEntries();
+        rebuildSkinOptions();
+        this.selectedSkinId = saved.id();
+        this.skinScrollOffset = 0;
+        if (this.activeTab != Tab.SKIN) {
+            switchTab(Tab.SKIN);
+        } else {
+            updateButtonStates();
+        }
+        setStatus(Component.translatable("skinmenu.status.imported", saved.name()), COLOR_SUCCESS);
+        SkinMenuClient.cache().pruneSavedDuplicatesAsync(SkinMenuClient.library(), SkinMenuClient.services())
+                .whenComplete((removedAny, error) -> {
+                    if (error != null || !Boolean.TRUE.equals(removedAny) || this.minecraft == null) {
+                        return;
+                    }
+                    this.minecraft.execute(() -> {
+                        if (this.closed) {
+                            return;
+                        }
+                        this.savedSkins = SkinMenuClient.library().getEntries();
+                        this.cachedSkins = SkinMenuClient.cache().getEntries();
+                        rebuildSkinOptions();
+                    });
+                });
+    }
+
+    void openImportDialog() {
         if (!this.fileDialogOpen.compareAndSet(false, true)) {
             return;
         }
@@ -1073,34 +1116,11 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         if (selected == null) {
             return;
         }
-        Component message = Component.translatable("skinmenu.skin.delete.confirm", selected.name());
-        ConfirmScreen confirmScreen = new ConfirmScreen(
-                confirmed -> {
-                    if (confirmed) {
-                        performDelete(selected);
-                    }
-                    if (this.minecraft != null) {
-                        this.minecraft.gui.setScreen(this);
-                    }
-                },
-                Component.empty(),
-                message,
-                Component.translatable("skinmenu.skin.delete").withStyle(ChatFormatting.RED),
-                CommonComponents.GUI_CANCEL
-        ) {
-            @Override
-            protected void init() {
-                this.layout.defaultCellSetting().alignHorizontallyCenter();
-                this.layout.addChild(addMessage());
-                addAdditionalText();
-                LinearLayout buttons = this.layout.addChild(LinearLayout.horizontal().spacing(4));
-                buttons.defaultCellSetting().paddingTop(16);
-                addButtons(buttons);
-                this.layout.visitWidgets(this::addRenderableWidget);
-                repositionElements();
-            }
-        };
-        this.minecraft.gui.setScreen(confirmScreen);
+        this.minecraft.gui.setScreen(new DeleteSkinConfirmScreen(
+                this,
+                selected.name(),
+                () -> performDelete(selected)
+        ));
     }
 
     private void performDelete(SkinOption selected) {
