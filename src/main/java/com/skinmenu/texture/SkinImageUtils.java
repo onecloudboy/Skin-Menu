@@ -1,0 +1,124 @@
+package com.skinmenu.texture;
+
+import com.mojang.blaze3d.platform.NativeImage;
+
+import java.io.IOException;
+
+public final class SkinImageUtils {
+    private static final byte[] PNG_SIGNATURE = new byte[]{
+            (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A
+    };
+
+    private SkinImageUtils() {
+    }
+
+    public static boolean hasPngHeader(byte[] bytes) {
+        if (bytes == null || bytes.length < PNG_SIGNATURE.length) {
+            return false;
+        }
+        for (int i = 0; i < PNG_SIGNATURE.length; i++) {
+            if (bytes[i] != PNG_SIGNATURE[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static void validateSkinDimensions(NativeImage image) throws IOException {
+        int width = image.getWidth();
+        int height = image.getHeight();
+        if (width != 64 || (height != 64 && height != 32)) {
+            throw new IOException("Skin must be 64x64 or 64x32 PNG (got " + width + "x" + height + ").");
+        }
+    }
+
+    public static String detectModelVariant(NativeImage image) {
+        if (image.getWidth() != 64 || image.getHeight() != 64) {
+            return "classic";
+        }
+        // On a 64x64 slim skin, columns 54-55 of the right arm base layer are unused and transparent.
+        for (int y = 20; y < 32; y++) {
+            for (int x = 54; x < 56; x++) {
+                int alpha = (image.getPixel(x, y) >>> 24) & 0xFF;
+                if (alpha != 0) {
+                    return "classic";
+                }
+            }
+        }
+        for (int y = 16; y < 20; y++) {
+            for (int x = 50; x < 52; x++) {
+                int alpha = (image.getPixel(x, y) >>> 24) & 0xFF;
+                if (alpha != 0) {
+                    return "classic";
+                }
+            }
+        }
+        return "slim";
+    }
+
+    /**
+     * Converts legacy 64x32 skins into 64x64 format and normalizes base-layer alpha to match vanilla rendering.
+     * Consumes the input image (closes it if replaced with a new image).
+     */
+    public static NativeImage processSkinImage(NativeImage source) throws IOException {
+        int width = source.getWidth();
+        int height = source.getHeight();
+        if (width != 64 || (height != 64 && height != 32)) {
+            source.close();
+            throw new IOException("Skin must be 64x64 or 64x32 PNG (got " + width + "x" + height + ").");
+        }
+
+        NativeImage image = source;
+        boolean legacy = height == 32;
+        if (legacy) {
+            image = new NativeImage(NativeImage.Format.RGBA, 64, 64, true);
+            image.copyFrom(source);
+            source.close();
+            image.fillRect(0, 32, 64, 32, 0);
+            image.copyRect(4, 16, 16, 32, 4, 4, true, false);
+            image.copyRect(8, 16, 16, 32, 4, 4, true, false);
+            image.copyRect(0, 20, 24, 32, 4, 12, true, false);
+            image.copyRect(4, 20, 16, 32, 4, 12, true, false);
+            image.copyRect(8, 20, 8, 32, 4, 12, true, false);
+            image.copyRect(12, 20, 16, 32, 4, 12, true, false);
+            image.copyRect(44, 16, -8, 32, 4, 4, true, false);
+            image.copyRect(48, 16, -8, 32, 4, 4, true, false);
+            image.copyRect(40, 20, 0, 32, 4, 12, true, false);
+            image.copyRect(44, 20, -8, 32, 4, 12, true, false);
+            image.copyRect(48, 20, -16, 32, 4, 12, true, false);
+            image.copyRect(52, 20, -8, 32, 4, 12, true, false);
+        }
+
+        setNoAlpha(image, 0, 0, 32, 16);
+        if (legacy) {
+            stripOpaqueOverlay(image, 32, 0, 64, 32);
+        }
+        setNoAlpha(image, 0, 16, 64, 32);
+        setNoAlpha(image, 16, 48, 48, 64);
+        return image;
+    }
+
+    private static void setNoAlpha(NativeImage image, int x0, int y0, int x1, int y1) {
+        for (int x = x0; x < x1; x++) {
+            for (int y = y0; y < y1; y++) {
+                image.setPixel(x, y, image.getPixel(x, y) | 0xFF000000);
+            }
+        }
+    }
+
+    private static void stripOpaqueOverlay(NativeImage image, int x0, int y0, int x1, int y1) {
+        for (int x = x0; x < x1; x++) {
+            for (int y = y0; y < y1; y++) {
+                int alpha = (image.getPixel(x, y) >>> 24) & 0xFF;
+                if (alpha < 128) {
+                    return;
+                }
+            }
+        }
+        for (int x = x0; x < x1; x++) {
+            for (int y = y0; y < y1; y++) {
+                image.setPixel(x, y, image.getPixel(x, y) & 0x00FFFFFF);
+            }
+        }
+    }
+}

@@ -1,0 +1,27 @@
+package com.skinmenu.storage;
+
+public record CachedSkinEntry(
+        String id,
+        String url,
+        String name,
+        String variant,
+        long firstSeenAt,
+        long lastSeenAt
+) {
+    public boolean isSlim() {
+        return "slim".equalsIgnoreCase(variant);
+    }
+
+    public CachedSkinEntry withVariant(String newVariant) {
+        String normalized = "slim".equalsIgnoreCase(newVariant) ? "slim" : "classic";
+        return new CachedSkinEntry(id, url, name, normalized, firstSeenAt, lastSeenAt);
+    }
+
+    public CachedSkinEntry withSeen(long seenAt, String newVariantOrNull) {
+        String updatedVariant = variant;
+        if ("slim".equalsIgnoreCase(newVariantOrNull) || "classic".equalsIgnoreCase(newVariantOrNull)) {
+            updatedVariant = newVariantOrNull.toLowerCase(java.util.Locale.ROOT);
+        }
+        return new CachedSkinEntry(id, url, name, updatedVariant, firstSeenAt, Math.max(lastSeenAt, seenAt));
+    }
+}
