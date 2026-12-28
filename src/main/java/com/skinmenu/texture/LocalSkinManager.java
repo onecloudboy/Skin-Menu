@@ -11,8 +11,10 @@ import net.minecraft.world.entity.player.PlayerSkin;
 
 import java.io.IOException;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class LocalSkinManager {
@@ -20,6 +22,7 @@ public final class LocalSkinManager {
 
     private final Map<String, Identifier> registeredTextures = new HashMap<>();
     private final Map<Identifier, int[]> textureSizes = new HashMap<>();
+    private final Set<Identifier> pendingReleases = new HashSet<>();
 
     private volatile boolean hasBodyOverride;
     private volatile ClientAsset.Texture overrideBody;
@@ -30,9 +33,10 @@ public final class LocalSkinManager {
     private volatile ClientAsset.Texture overrideCape;
     private volatile Identifier activeCapeTextureId;
 
-    public Identifier getOrRegisterSkinTexture(String cacheKey, byte[] pngBytes) throws IOException {
+    public synchronized Identifier getOrRegisterSkinTexture(String cacheKey, byte[] pngBytes) throws IOException {
         Identifier existing = this.registeredTextures.get(cacheKey);
         if (existing != null) {
+            this.pendingReleases.remove(existing);
             return existing;
         }
         NativeImage raw = NativeImage.read(pngBytes);
@@ -40,20 +44,21 @@ public final class LocalSkinManager {
         return registerImage(cacheKey, "skin", processed);
     }
 
-    public Identifier getOrRegisterCapeTexture(String cacheKey, byte[] pngBytes) throws IOException {
+    public synchronized Identifier getOrRegisterCapeTexture(String cacheKey, byte[] pngBytes) throws IOException {
         Identifier existing = this.registeredTextures.get(cacheKey);
         if (existing != null) {
+            this.pendingReleases.remove(existing);
             return existing;
         }
         NativeImage image = NativeImage.read(pngBytes);
         return registerImage(cacheKey, "cape", image);
     }
 
-    public Identifier getCachedTexture(String cacheKey) {
+    public synchronized Identifier getCachedTexture(String cacheKey) {
         return this.registeredTextures.get(cacheKey);
     }
 
-    public int[] getTextureSize(Identifier id) {
+    public synchronized int[] getTextureSize(Identifier id) {
         int[] size = this.textureSizes.get(id);
         return size != null ? size : new int[]{64, 32};
     }
@@ -73,31 +78,45 @@ public final class LocalSkinManager {
         return id;
     }
 
-    public void releaseTexture(String cacheKey) {
-        Identifier id = this.registeredTextures.get(cacheKey);
+    public synchronized void releaseTexture(String cacheKey) {
+        Identifier id = this.registeredTextures.remove(cacheKey);
         if (id == null) {
             return;
         }
-        // Keep textures alive if they are currently driving the in-world local player override.
+        // Defer GPU release if this texture is currently driving the in-world local player override.
         if (id.equals(this.activeBodyTextureId) || id.equals(this.activeCapeTextureId)) {
+            this.pendingReleases.add(id);
             return;
         }
-        this.registeredTextures.remove(cacheKey);
         this.textureSizes.remove(id);
         Minecraft.getInstance().getTextureManager().release(id);
     }
 
-    public void applyBodyOverride(ClientAsset.Texture body, PlayerModelType model, Identifier dynamicIdOrNull) {
+    public synchronized void applyBodyOverride(ClientAsset.Texture body, PlayerModelType model, Identifier dynamicIdOrNull) {
+        Identifier previous = this.activeBodyTextureId;
         this.overrideBody = body;
         this.overrideModel = model != null ? model : PlayerModelType.WIDE;
         this.activeBodyTextureId = dynamicIdOrNull;
         this.hasBodyOverride = true;
+        flushPendingRelease(previous);
     }
 
-    public void applyCapeOverride(ClientAsset.Texture capeOrNull, Identifier dynamicIdOrNull) {
+    public synchronized void applyCapeOverride(ClientAsset.Texture capeOrNull, Identifier dynamicIdOrNull) {
+        Identifier previous = this.activeCapeTextureId;
         this.overrideCape = capeOrNull;
         this.activeCapeTextureId = dynamicIdOrNull;
         this.hasCapeOverride = true;
+        flushPendingRelease(previous);
+    }
+
+    private void flushPendingRelease(Identifier id) {
+        if (id == null || id.equals(this.activeBodyTextureId) || id.equals(this.activeCapeTextureId)) {
+            return;
+        }
+        if (this.pendingReleases.remove(id)) {
+            this.textureSizes.remove(id);
+            Minecraft.getInstance().getTextureManager().release(id);
+        }
     }
 
     public boolean hasCapeOverride() {

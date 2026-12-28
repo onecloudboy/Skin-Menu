@@ -37,7 +37,7 @@ Or with the Gradle wrapper if generated:
 ./gradlew build
 ```
 
-Output JAR: `build/libs/skinmenu-1.3.0-26.2.jar`
+Output JAR: `build/libs/skinmenu-1.3.1-26.2.jar`
 
 ## Notes
 

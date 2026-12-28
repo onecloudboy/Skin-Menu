@@ -9,10 +9,6 @@ public record SkinEntry(
         String hash,
         String sourceUrl
 ) {
-    public boolean isSlim() {
-        return "slim".equalsIgnoreCase(variant);
-    }
-
     public SkinEntry withVariant(String newVariant) {
         String normalized = "slim".equalsIgnoreCase(newVariant) ? "slim" : "classic";
         return new SkinEntry(id, name, fileName, normalized, addedAt, hash, sourceUrl);
@@ -20,10 +16,6 @@ public record SkinEntry(
 
     public SkinEntry withName(String newName) {
         return new SkinEntry(id, newName, fileName, variant, addedAt, hash, sourceUrl);
-    }
-
-    public SkinEntry withHash(String newHash) {
-        return new SkinEntry(id, name, fileName, variant, addedAt, newHash, sourceUrl);
     }
 
     public SkinEntry withSourceUrl(String newSourceUrl) {

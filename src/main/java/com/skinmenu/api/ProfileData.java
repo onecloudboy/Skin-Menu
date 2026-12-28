@@ -58,10 +58,6 @@ public record ProfileData(
             this.unauthorized = false;
         }
 
-        public int statusCode() {
-            return statusCode;
-        }
-
         public boolean isUnauthorized() {
             return unauthorized;
         }

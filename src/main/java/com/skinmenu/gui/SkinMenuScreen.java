@@ -79,7 +79,10 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         }
 
         String badgeText() {
-            return kind == OptionKind.CACHED ? "Cached" : (isSlim() ? "Slim" : "Classic");
+            if (kind == OptionKind.CACHED) {
+                return Component.translatable("skinmenu.skin.badge.cached").getString();
+            }
+            return Component.translatable(isSlim() ? "skinmenu.skin.model.slim" : "skinmenu.skin.model.classic").getString();
         }
     }
 
@@ -366,6 +369,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         int padX;
         int padY;
         int colGap = 4;
+        int btnH = this.listH < 141 ? 18 : 20;
         int rowGap;
         int labelGap;
         int dividerGap;
@@ -403,10 +407,10 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             int col = index % 2;
             int row = index / 2;
             int bx = this.optionsInnerX + (col == 0 ? 0 : btnW + colGap);
-            int by = gridTop + row * (20 + rowGap);
+            int by = gridTop + row * (btnH + rowGap);
             int bw = col == 0 ? btnW : rightBtnW;
             CycleButton<Boolean> button = coloredOnOffBuilder(this.options.isModelPartEnabled(part))
-                    .create(bx, by, bw, 20, part.getName(), (cycleButton, value) -> this.options.setModelPart(part, value));
+                    .create(bx, by, bw, btnH, part.getName(), (cycleButton, value) -> this.options.setModelPart(part, value));
             addRenderableWidget(button);
             if (part == PlayerModelPart.CAPE) {
                 this.capePartButton = button;
@@ -417,15 +421,15 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         int col = index % 2;
         int row = index / 2;
         int bx = this.optionsInnerX + (col == 0 ? 0 : btnW + colGap);
-        int by = gridTop + row * (20 + rowGap);
+        int by = gridTop + row * (btnH + rowGap);
         int bw = col == 0 ? btnW : rightBtnW;
         var mainHandWidget = this.options.mainHand().createButton(this.options);
         mainHandWidget.setPosition(bx, by);
         mainHandWidget.setWidth(bw);
-        mainHandWidget.setHeight(20);
+        mainHandWidget.setHeight(btnH);
         addRenderableWidget(mainHandWidget);
 
-        int gridBottom = gridTop + 4 * 20 + 3 * rowGap;
+        int gridBottom = gridTop + 4 * btnH + 3 * rowGap;
         this.optionsDividerY = gridBottom + dividerGap;
         this.capeSectionHeaderY = this.optionsDividerY + 1 + dividerGap;
         int capeToggleY = this.capeSectionHeaderY + labelH + labelGap;
@@ -436,7 +440,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                         this.optionsInnerX,
                         capeToggleY,
                         this.optionsInnerW,
-                        20,
+                        btnH,
                         Component.translatable("skinmenu.options.elytra_only_cape"),
                         (cycleButton, value) -> {
                             SkinMenuClient.setElytraOnlyCape(value, this.options);
@@ -827,19 +831,30 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                     // Also populate CURRENT_SKIN_ID or matching cached slot so both share one GPU texture.
                     if (normalizedUrl.equals(this.activeAccountSkinUrl)) {
                         this.skinTextureIds.put(CURRENT_SKIN_ID, id);
-                        try {
-                            String hash = SkinImageUtils.computeSkinHash(bytes);
-                            this.activeAccountSkinHash = hash;
-                            if (SkinMenuClient.library().hasHash(hash)) {
-                                SkinMenuClient.library().recordSourceUrlForHash(hash, normalizedUrl);
+                        CompletableFuture.supplyAsync(() -> {
+                            try {
+                                String hash = SkinImageUtils.computeSkinHash(bytes);
+                                if (SkinMenuClient.library().hasHash(hash)) {
+                                    SkinMenuClient.library().recordSourceUrlForHash(hash, normalizedUrl);
+                                }
+                                return hash;
+                            } catch (IOException hashError) {
+                                SkinMenuClient.LOGGER.debug("Failed to compute hash for active account skin", hashError);
+                                return null;
+                            }
+                        }).thenAccept(hash -> {
+                            if (hash == null || this.minecraft == null) {
+                                return;
+                            }
+                            this.minecraft.execute(() -> {
+                                if (this.closed || !normalizedUrl.equals(this.activeAccountSkinUrl)) {
+                                    return;
+                                }
+                                this.activeAccountSkinHash = hash;
                                 this.savedSkins = SkinMenuClient.library().getEntries();
-                            }
-                            if (!this.closed) {
                                 rebuildSkinOptions();
-                            }
-                        } catch (IOException hashError) {
-                            SkinMenuClient.LOGGER.debug("Failed to compute hash for active account skin", hashError);
-                        }
+                            });
+                        });
                     }
                     String cachedId = SkinCache.idForUrl(normalizedUrl);
                     this.skinTextureIds.put(cachedId, id);
@@ -957,6 +972,10 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             updateButtonStates();
         }
         setStatus(Component.translatable("skinmenu.status.imported", saved.name()), COLOR_SUCCESS);
+        pruneCacheAndRefresh();
+    }
+
+    private void pruneCacheAndRefresh() {
         SkinMenuClient.cache().pruneSavedDuplicatesAsync(SkinMenuClient.library(), SkinMenuClient.services())
                 .whenComplete((removedAny, error) -> {
                     if (error != null || !Boolean.TRUE.equals(removedAny) || this.minecraft == null) {
@@ -1031,61 +1050,79 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     }
 
     private void importPaths(List<Path> paths) {
+        if (this.busy || this.minecraft == null) {
+            return;
+        }
         commitRename();
-        SkinEntry lastImported = null;
-        int importedCount = 0;
-        String lastError = null;
+        this.busy = true;
+        setStatus(Component.translatable("skinmenu.status.saving_skin"), COLOR_LABEL);
+        updateButtonStates();
 
-        for (Path path : paths) {
-            if (path == null) {
-                continue;
+        final List<Path> snapshot = List.copyOf(paths);
+        CompletableFuture.supplyAsync(() -> {
+            SkinEntry lastImported = null;
+            int importedCount = 0;
+            String lastError = null;
+            for (Path path : snapshot) {
+                if (path == null || path.getFileName() == null) {
+                    continue;
+                }
+                String lowerName = path.getFileName().toString().toLowerCase(Locale.ROOT);
+                if (!lowerName.endsWith(".png")) {
+                    lastError = "Only PNG skin files are supported.";
+                    continue;
+                }
+                try {
+                    lastImported = SkinMenuClient.library().importFile(path);
+                    importedCount++;
+                } catch (IOException e) {
+                    lastError = e.getMessage();
+                }
             }
-            String lowerName = path.getFileName().toString().toLowerCase(Locale.ROOT);
-            if (!lowerName.endsWith(".png")) {
-                lastError = "Only PNG skin files are supported.";
-                continue;
+            return new ImportBatchResult(lastImported, importedCount, lastError);
+        }).whenComplete((batch, error) -> {
+            if (this.minecraft == null) {
+                return;
             }
-            try {
-                lastImported = SkinMenuClient.library().importFile(path);
-                importedCount++;
-            } catch (IOException e) {
-                lastError = e.getMessage();
-            }
-        }
+            this.minecraft.execute(() -> {
+                this.busy = false;
+                this.savedSkins = SkinMenuClient.library().getEntries();
+                this.cachedSkins = SkinMenuClient.cache().getEntries();
+                rebuildSkinOptions();
+                if (this.closed) {
+                    return;
+                }
+                if (error != null) {
+                    setStatus(Component.literal(friendlyError(MinecraftServicesClient.unwrapCause(error))), COLOR_ERROR);
+                    updateButtonStates();
+                    return;
+                }
+                if (batch.lastImported() != null) {
+                    this.selectedSkinId = batch.lastImported().id();
+                    this.skinScrollOffset = 0;
+                    preloadSavedSkinTextures();
+                    if (this.activeTab != Tab.SKIN) {
+                        switchTab(Tab.SKIN);
+                    } else {
+                        updateButtonStates();
+                    }
+                    if (batch.importedCount() == 1) {
+                        setStatus(Component.translatable("skinmenu.status.imported", batch.lastImported().name()), COLOR_SUCCESS);
+                    } else {
+                        setStatus(Component.literal("Imported " + batch.importedCount() + " skins."), COLOR_SUCCESS);
+                    }
+                    pruneCacheAndRefresh();
+                } else {
+                    if (batch.lastError() != null) {
+                        setStatus(Component.literal(batch.lastError()), COLOR_ERROR);
+                    }
+                    updateButtonStates();
+                }
+            });
+        });
+    }
 
-        this.savedSkins = SkinMenuClient.library().getEntries();
-        rebuildSkinOptions();
-        if (lastImported != null) {
-            this.selectedSkinId = lastImported.id();
-            this.skinScrollOffset = 0;
-            preloadSavedSkinTextures();
-            if (this.activeTab != Tab.SKIN) {
-                switchTab(Tab.SKIN);
-            } else {
-                updateButtonStates();
-            }
-            if (importedCount == 1) {
-                setStatus(Component.translatable("skinmenu.status.imported", lastImported.name()), COLOR_SUCCESS);
-            } else {
-                setStatus(Component.literal("Imported " + importedCount + " skins."), COLOR_SUCCESS);
-            }
-            SkinMenuClient.cache().pruneSavedDuplicatesAsync(SkinMenuClient.library(), SkinMenuClient.services())
-                    .whenComplete((removedAny, error) -> {
-                        if (error != null || !Boolean.TRUE.equals(removedAny) || this.minecraft == null) {
-                            return;
-                        }
-                        this.minecraft.execute(() -> {
-                            if (this.closed) {
-                                return;
-                            }
-                            this.savedSkins = SkinMenuClient.library().getEntries();
-                            this.cachedSkins = SkinMenuClient.cache().getEntries();
-                            rebuildSkinOptions();
-                        });
-                    });
-        } else if (lastError != null) {
-            setStatus(Component.literal(lastError), COLOR_ERROR);
-        }
+    private record ImportBatchResult(SkinEntry lastImported, int importedCount, String lastError) {
     }
 
     private void toggleSelectedModel() {
@@ -1287,7 +1324,11 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                         // Resolve Mojang's newly assigned textures.minecraft.net URL under the new revision.
                         final String appliedSavedId = option.id();
                         SkinMenuClient.services().fetchProfile().whenComplete((refreshed, refreshError) -> {
-                            if (refreshError != null || refreshed == null || this.minecraft == null) {
+                            if (refreshError != null) {
+                                SkinMenuClient.LOGGER.debug("Follow-up profile refresh failed after applying saved skin", refreshError);
+                                return;
+                            }
+                            if (refreshed == null || this.minecraft == null) {
                                 return;
                             }
                             if (SkinMenuClient.currentRevision() != refreshRevision) {
@@ -1569,7 +1610,8 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                         && isOverNameRect(mouseX, mouseY, this.listX + pad, yCursor, innerW, currentLabel, currentBadge)) {
                     hoverRenameHint = true;
                 }
-                boolean isCustomCurrent = !(this.profileData != null && this.profileData.activeSkin() == null);
+                boolean isCustomCurrent = this.activeAccountSkinUrl != null
+                        || (this.profileData != null && this.profileData.activeSkin() != null);
                 drawSkinRow(graphics, this.listX + pad, yCursor, innerW, currentTex, currentLabel, currentBadge,
                         currentSelected, currentHovered, editingCurrent,
                         isCustomCurrent ? COLOR_SUCCESS : COLOR_WHITE, null);

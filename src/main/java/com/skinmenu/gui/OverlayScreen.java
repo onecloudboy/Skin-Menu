@@ -39,11 +39,8 @@ abstract class OverlayScreen extends Screen {
 
     @Override
     public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        if (this.minecraft != null && this.minecraft.level == null) {
-            extractPanorama(graphics, partialTick);
-        }
-        // Keep vanilla MENU_BACKGROUND / INWORLD_MENU_BACKGROUND behind SkinMenuScreen, without blurring behind the pop-up.
-        extractMenuBackground(graphics);
+        // Preserve the normal blurred and dimmed background behind SkinMenuScreen; pop-up card stays solid on top.
+        super.extractBackground(graphics, -1, -1, partialTick);
         if (this.parent != null) {
             this.parent.extractRenderState(graphics, -1, -1, partialTick);
         }

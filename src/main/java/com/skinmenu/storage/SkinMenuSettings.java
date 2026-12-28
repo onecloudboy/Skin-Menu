@@ -24,13 +24,6 @@ public final class SkinMenuSettings {
         return this.elytraOnlyCape;
     }
 
-    public synchronized Boolean savedCapePartBeforeAuto() {
-        if (!this.loaded) {
-            load();
-        }
-        return this.savedCapePartBeforeAuto;
-    }
-
     public synchronized void load() {
         this.loaded = true;
         Data parsed = JsonFileUtils.read(this.settingsFile, Data.class);

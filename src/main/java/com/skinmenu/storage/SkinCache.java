@@ -76,7 +76,8 @@ public final class SkinCache {
             long firstSeen = entry.firstSeenAt() > 0L ? entry.firstSeenAt() : System.currentTimeMillis();
             long lastSeen = entry.lastSeenAt() > 0L ? entry.lastSeenAt() : firstSeen;
             String name = (entry.name() == null || entry.name().isBlank()) ? formatDate(firstSeen, false) : entry.name();
-            this.entries.add(new CachedSkinEntry(id, normalizedUrl, name, variant, firstSeen, lastSeen));
+            String hash = (entry.hash() == null || entry.hash().isBlank()) ? null : entry.hash();
+            this.entries.add(new CachedSkinEntry(id, normalizedUrl, name, variant, firstSeen, lastSeen, hash));
         }
         this.entries.sort(Comparator.comparingLong(CachedSkinEntry::lastSeenAt).reversed());
     }
@@ -109,7 +110,7 @@ public final class SkinCache {
                     return Optional.of(updateExistingLocked(normalizedUrl, normalizedVariant));
                 }
                 if (library == null || !library.hasAnyEntries()) {
-                    return Optional.of(insertNewLocked(normalizedUrl, normalizedVariant));
+                    return Optional.of(insertNewLocked(normalizedUrl, normalizedVariant, null));
                 }
             }
             return null;
@@ -118,11 +119,12 @@ public final class SkinCache {
                 return CompletableFuture.completedFuture(decided.orElse(null));
             }
             return services.downloadTexture(normalizedUrl).handleAsync((bytes, error) -> {
+                String computedHash = null;
                 if (error == null && bytes != null) {
                     try {
-                        String hash = SkinImageUtils.computeSkinHash(bytes);
-                        if (library.hasHash(hash)) {
-                            library.recordSourceUrlForHash(hash, normalizedUrl);
+                        computedHash = SkinImageUtils.computeSkinHash(bytes);
+                        if (library.hasHash(computedHash)) {
+                            library.recordSourceUrlForHash(computedHash, normalizedUrl);
                             removeByUrl(normalizedUrl);
                             return null;
                         }
@@ -142,9 +144,12 @@ public final class SkinCache {
                         load();
                     }
                     if (containsUrl(normalizedUrl)) {
+                        if (computedHash != null) {
+                            recordHashByUrlLocked(normalizedUrl, computedHash);
+                        }
                         return updateExistingLocked(normalizedUrl, normalizedVariant);
                     }
-                    return insertNewLocked(normalizedUrl, normalizedVariant);
+                    return insertNewLocked(normalizedUrl, normalizedVariant, computedHash);
                 }
             }, this.diskExecutor);
         });
@@ -166,6 +171,14 @@ public final class SkinCache {
                     boolean removed = removeByUrl(entry.url());
                     return CompletableFuture.completedFuture(removedAny || removed);
                 }
+                if (entry.hash() != null && !entry.hash().isBlank()) {
+                    if (library.hasHash(entry.hash())) {
+                        library.recordSourceUrlForHash(entry.hash(), entry.url());
+                        boolean removed = removeByUrl(entry.url());
+                        return CompletableFuture.completedFuture(removedAny || removed);
+                    }
+                    return CompletableFuture.completedFuture(removedAny);
+                }
                 return services.downloadTexture(entry.url()).handleAsync((bytes, error) -> {
                     if (error != null || bytes == null) {
                         return removedAny;
@@ -177,6 +190,7 @@ public final class SkinCache {
                             boolean removed = removeByUrl(entry.url());
                             return removedAny || removed;
                         }
+                        recordHashByUrl(entry.url(), hash);
                     } catch (Exception e) {
                         SkinMenuClient.LOGGER.debug("Failed to check cached skin duplicate for {}", entry.url(), e);
                     }
@@ -185,6 +199,30 @@ public final class SkinCache {
             });
         }
         return chain;
+    }
+
+    public synchronized void recordHashByUrl(String rawUrl, String hash) {
+        String normalizedUrl = normalizeTextureUrl(rawUrl);
+        if (normalizedUrl == null || hash == null || hash.isBlank()) {
+            return;
+        }
+        if (!this.loaded) {
+            load();
+        }
+        recordHashByUrlLocked(normalizedUrl, hash);
+    }
+
+    private void recordHashByUrlLocked(String normalizedUrl, String hash) {
+        for (int i = 0; i < this.entries.size(); i++) {
+            CachedSkinEntry current = this.entries.get(i);
+            if (current.url().equals(normalizedUrl)) {
+                if (!hash.equalsIgnoreCase(current.hash())) {
+                    this.entries.set(i, current.withHash(hash));
+                    JsonFileUtils.writeAtomic(this.configDir, this.cacheFile, this.entries, LIST_TYPE);
+                }
+                return;
+            }
+        }
     }
 
     public synchronized boolean removeByUrl(String rawUrl) {
@@ -222,14 +260,14 @@ public final class SkinCache {
                 return new RecordResult(updated, variantChanged || movedToTop);
             }
         }
-        return insertNewLocked(normalizedUrl, normalizedVariant);
+        return insertNewLocked(normalizedUrl, normalizedVariant, null);
     }
 
-    private RecordResult insertNewLocked(String normalizedUrl, String normalizedVariant) {
+    private RecordResult insertNewLocked(String normalizedUrl, String normalizedVariant, String hashOrNull) {
         long now = System.currentTimeMillis();
         String variant = normalizedVariant != null ? normalizedVariant : "classic";
         String name = generateDisplayName(now);
-        CachedSkinEntry entry = new CachedSkinEntry(idForUrl(normalizedUrl), normalizedUrl, name, variant, now, now);
+        CachedSkinEntry entry = new CachedSkinEntry(idForUrl(normalizedUrl), normalizedUrl, name, variant, now, now, hashOrNull);
         this.entries.add(0, entry);
         JsonFileUtils.writeAtomic(this.configDir, this.cacheFile, this.entries, LIST_TYPE);
         return new RecordResult(entry, true);

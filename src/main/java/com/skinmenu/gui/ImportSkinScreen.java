@@ -13,8 +13,10 @@ import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.FormattedCharSequence;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
@@ -277,11 +279,12 @@ final class ImportSkinScreen extends OverlayScreen {
         super.extractRenderState(graphics, mouseX, mouseY, partialTick);
 
         if (showStatus) {
-            String text = this.statusMessage.getString();
-            if (this.font.width(text) <= this.innerW) {
-                graphics.centeredText(this.font, text, this.cardX + this.cardW / 2, this.statusY, this.statusColor);
-            } else {
-                graphics.textWithWordWrap(this.font, this.statusMessage, this.innerX, this.statusY, this.innerW, this.statusColor, false);
+            int centerX = this.cardX + this.cardW / 2;
+            List<FormattedCharSequence> lines = this.font.split(this.statusMessage, this.innerW);
+            int y = this.statusY;
+            for (FormattedCharSequence line : lines) {
+                graphics.centeredText(this.font, line, centerX, y, this.statusColor);
+                y += this.font.lineHeight;
             }
         }
     }

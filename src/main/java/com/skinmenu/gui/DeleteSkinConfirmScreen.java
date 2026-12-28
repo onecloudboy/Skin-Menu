@@ -5,6 +5,9 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.FormattedCharSequence;
+
+import java.util.List;
 
 final class DeleteSkinConfirmScreen extends OverlayScreen {
     private final Component message;
@@ -69,11 +72,12 @@ final class DeleteSkinConfirmScreen extends OverlayScreen {
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         drawCard(graphics, this.cardX, this.cardY, this.cardW, this.cardH);
-        String text = this.message.getString();
-        if (this.font.width(text) <= this.innerW) {
-            graphics.centeredText(this.font, text, this.cardX + this.cardW / 2, this.messageY, COLOR_WHITE);
-        } else {
-            graphics.textWithWordWrap(this.font, this.message, this.innerX, this.messageY, this.innerW, COLOR_WHITE, false);
+        int centerX = this.cardX + this.cardW / 2;
+        List<FormattedCharSequence> lines = this.font.split(this.message, this.innerW);
+        int y = this.messageY;
+        for (FormattedCharSequence line : lines) {
+            graphics.centeredText(this.font, line, centerX, y, COLOR_WHITE);
+            y += this.font.lineHeight;
         }
         super.extractRenderState(graphics, mouseX, mouseY, partialTick);
     }

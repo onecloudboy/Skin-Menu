@@ -14,6 +14,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 public final class SkinLibrary {
     private static final Type LIST_TYPE = new TypeToken<List<SkinEntry>>() {}.getType();
@@ -99,6 +100,7 @@ public final class SkinLibrary {
             return;
         }
         boolean migrated = false;
+        List<SkinEntry> needsHashBackfill = new ArrayList<>();
         for (SkinEntry entry : parsed) {
             if (entry == null || entry.id() == null || entry.fileName() == null || !isSafeFileName(entry.fileName())) {
                 continue;
@@ -109,22 +111,50 @@ public final class SkinLibrary {
                 String name = (entry.name() == null || entry.name().isBlank()) ? "Skin" : entry.name();
                 String hash = (entry.hash() == null || entry.hash().isBlank()) ? null : entry.hash();
                 String sourceUrl = SkinCache.normalizeTextureUrl(entry.sourceUrl());
-                if (hash == null) {
-                    try {
-                        hash = SkinImageUtils.computeSkinHash(Files.readAllBytes(file));
-                        migrated = true;
-                    } catch (IOException e) {
-                        SkinMenuClient.LOGGER.warn("Failed to compute hash for saved skin {}", entry.fileName(), e);
-                    }
-                }
                 if (entry.sourceUrl() != null && !entry.sourceUrl().equals(sourceUrl)) {
                     migrated = true;
                 }
-                this.entries.add(new SkinEntry(entry.id(), name, entry.fileName(), variant, entry.addedAt(), hash, sourceUrl));
+                SkinEntry loadedEntry = new SkinEntry(entry.id(), name, entry.fileName(), variant, entry.addedAt(), hash, sourceUrl);
+                this.entries.add(loadedEntry);
+                if (hash == null) {
+                    needsHashBackfill.add(loadedEntry);
+                }
             }
         }
         if (migrated) {
             JsonFileUtils.writeAtomic(this.configDir, this.indexFile, this.entries, LIST_TYPE);
+        }
+        if (!needsHashBackfill.isEmpty()) {
+            CompletableFuture.runAsync(() -> backfillMissingHashes(needsHashBackfill));
+        }
+    }
+
+    private void backfillMissingHashes(List<SkinEntry> pending) {
+        for (SkinEntry item : pending) {
+            Path file = resolveSafe(item.fileName());
+            if (file == null || !Files.isRegularFile(file)) {
+                continue;
+            }
+            String computed;
+            try {
+                computed = SkinImageUtils.computeSkinHash(Files.readAllBytes(file));
+            } catch (IOException e) {
+                SkinMenuClient.LOGGER.warn("Failed to compute hash for saved skin {}", item.fileName(), e);
+                continue;
+            }
+            synchronized (this) {
+                for (int i = 0; i < this.entries.size(); i++) {
+                    SkinEntry current = this.entries.get(i);
+                    if (current.id().equals(item.id()) && (current.hash() == null || current.hash().isBlank())) {
+                        this.entries.set(i, new SkinEntry(
+                                current.id(), current.name(), current.fileName(), current.variant(),
+                                current.addedAt(), computed, current.sourceUrl()
+                        ));
+                        JsonFileUtils.writeAtomic(this.configDir, this.indexFile, this.entries, LIST_TYPE);
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -186,12 +216,21 @@ public final class SkinLibrary {
         String normalizedUrl = SkinCache.normalizeTextureUrl(sourceUrlOrNull);
 
         String fileBase = sanitizeFileName(cleanedName);
-        String id = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-        String targetFileName = fileBase + "-" + id.substring(0, 6) + ".png";
-        Path target = resolveSafe(targetFileName);
-        if (target == null) {
-            throw new IOException("Could not create safe destination path.");
-        }
+        String id;
+        String targetFileName;
+        Path target;
+        int attempts = 0;
+        do {
+            if (attempts++ >= 16) {
+                throw new IOException("Could not allocate a unique destination filename.");
+            }
+            id = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+            targetFileName = fileBase + "-" + id.substring(0, 6) + ".png";
+            target = resolveSafe(targetFileName);
+            if (target == null) {
+                throw new IOException("Could not create safe destination path.");
+            }
+        } while (Files.exists(target));
         Files.write(target, bytes);
 
         SkinEntry entry = new SkinEntry(id, cleanedName, targetFileName, variant, System.currentTimeMillis(), hash, normalizedUrl);
@@ -205,19 +244,7 @@ public final class SkinLibrary {
         if (id == null || normalizedUrl == null) {
             return;
         }
-        if (!this.loaded) {
-            load();
-        }
-        for (int i = 0; i < this.entries.size(); i++) {
-            SkinEntry current = this.entries.get(i);
-            if (current.id().equals(id)) {
-                if (!normalizedUrl.equals(current.sourceUrl())) {
-                    this.entries.set(i, current.withSourceUrl(normalizedUrl));
-                    JsonFileUtils.writeAtomic(this.configDir, this.indexFile, this.entries, LIST_TYPE);
-                }
-                return;
-            }
-        }
+        updateSourceUrlMatching(normalizedUrl, entry -> entry.id().equals(id));
     }
 
     public synchronized void recordSourceUrlForHash(String hash, String rawUrl) {
@@ -225,12 +252,16 @@ public final class SkinLibrary {
         if (hash == null || hash.isBlank() || normalizedUrl == null) {
             return;
         }
+        updateSourceUrlMatching(normalizedUrl, entry -> hash.equalsIgnoreCase(entry.hash()));
+    }
+
+    private void updateSourceUrlMatching(String normalizedUrl, java.util.function.Predicate<SkinEntry> matcher) {
         if (!this.loaded) {
             load();
         }
         for (int i = 0; i < this.entries.size(); i++) {
             SkinEntry current = this.entries.get(i);
-            if (hash.equalsIgnoreCase(current.hash())) {
+            if (matcher.test(current)) {
                 if (!normalizedUrl.equals(current.sourceUrl())) {
                     this.entries.set(i, current.withSourceUrl(normalizedUrl));
                     JsonFileUtils.writeAtomic(this.configDir, this.indexFile, this.entries, LIST_TYPE);

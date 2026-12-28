@@ -8,15 +8,12 @@ public record CachedSkinEntry(
         String name,
         String variant,
         long firstSeenAt,
-        long lastSeenAt
+        long lastSeenAt,
+        String hash
 ) {
-    public boolean isSlim() {
-        return "slim".equalsIgnoreCase(variant);
-    }
-
     public CachedSkinEntry withVariant(String newVariant) {
         String normalized = "slim".equalsIgnoreCase(newVariant) ? "slim" : "classic";
-        return new CachedSkinEntry(id, url, name, normalized, firstSeenAt, lastSeenAt);
+        return new CachedSkinEntry(id, url, name, normalized, firstSeenAt, lastSeenAt, hash);
     }
 
     public CachedSkinEntry withSeen(long seenAt, String newVariantOrNull) {
@@ -24,6 +21,10 @@ public record CachedSkinEntry(
         if ("slim".equalsIgnoreCase(newVariantOrNull) || "classic".equalsIgnoreCase(newVariantOrNull)) {
             updatedVariant = newVariantOrNull.toLowerCase(Locale.ROOT);
         }
-        return new CachedSkinEntry(id, url, name, updatedVariant, firstSeenAt, Math.max(lastSeenAt, seenAt));
+        return new CachedSkinEntry(id, url, name, updatedVariant, firstSeenAt, Math.max(lastSeenAt, seenAt), hash);
+    }
+
+    public CachedSkinEntry withHash(String newHash) {
+        return new CachedSkinEntry(id, url, name, variant, firstSeenAt, lastSeenAt, newHash);
     }
 }
