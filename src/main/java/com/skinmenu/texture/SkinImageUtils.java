@@ -3,6 +3,8 @@ package com.skinmenu.texture;
 import com.mojang.blaze3d.platform.NativeImage;
 
 import java.io.IOException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 
 public final class SkinImageUtils {
     private static final byte[] PNG_SIGNATURE = new byte[]{
@@ -96,6 +98,51 @@ public final class SkinImageUtils {
         setNoAlpha(image, 0, 16, 64, 32);
         setNoAlpha(image, 16, 48, 48, 64);
         return image;
+    }
+
+    public static String computeSkinHash(byte[] pngBytes) throws IOException {
+        if (!hasPngHeader(pngBytes)) {
+            throw new IOException("File is not a valid PNG image.");
+        }
+        NativeImage raw = NativeImage.read(pngBytes);
+        try (NativeImage processed = processSkinImage(raw)) {
+            return computeSkinHash(processed);
+        }
+    }
+
+    public static String computeSkinHash(NativeImage processed) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            int width = processed.getWidth();
+            int height = processed.getHeight();
+            updateInt(digest, width);
+            updateInt(digest, height);
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x++) {
+                    int pixel = processed.getPixel(x, y);
+                    // Ignore RGB values of fully transparent pixels so re-encoding does not change the hash.
+                    if ((pixel >>> 24) == 0) {
+                        pixel = 0;
+                    }
+                    updateInt(digest, pixel);
+                }
+            }
+            byte[] hash = digest.digest();
+            StringBuilder hex = new StringBuilder(hash.length * 2);
+            for (byte b : hash) {
+                hex.append(String.format("%02x", b));
+            }
+            return hex.toString();
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    private static void updateInt(MessageDigest digest, int value) {
+        digest.update((byte) (value >>> 24));
+        digest.update((byte) (value >>> 16));
+        digest.update((byte) (value >>> 8));
+        digest.update((byte) value);
     }
 
     private static void setNoAlpha(NativeImage image, int x0, int y0, int x1, int y1) {

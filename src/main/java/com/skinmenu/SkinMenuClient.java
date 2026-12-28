@@ -100,7 +100,7 @@ public final class SkinMenuClient implements ClientModInitializer {
         lastProfile = newProfile;
         activeAccountSkinUrl = normalizedSkinUrlOrNull;
         if (normalizedSkinUrlOrNull != null) {
-            cache().recordAsync(normalizedSkinUrlOrNull, variantOrNull);
+            cache().recordAsync(normalizedSkinUrlOrNull, variantOrNull, library(), services());
         }
         return revision;
     }
@@ -117,7 +117,7 @@ public final class SkinMenuClient implements ClientModInitializer {
         String normalizedUrl = data.activeSkin() != null ? SkinCache.normalizeTextureUrl(data.activeSkin().url()) : null;
         activeAccountSkinUrl = normalizedUrl;
         if (normalizedUrl != null) {
-            return cache().recordAsync(normalizedUrl, data.activeSkin().variant());
+            return cache().recordAsync(normalizedUrl, data.activeSkin().variant(), library(), services());
         }
         return CompletableFuture.completedFuture(null);
     }
@@ -185,7 +185,7 @@ public final class SkinMenuClient implements ClientModInitializer {
                             if (normalized != null && STATE_REVISION.get() == expectedRevision && activeAccountSkinUrl == null) {
                                 activeAccountSkinUrl = normalized;
                                 String variant = skin.model() == PlayerModelType.SLIM ? "slim" : "classic";
-                                cache().recordAsync(normalized, variant).whenComplete((unused, cacheError) -> CAPTURE_IN_FLIGHT.set(false));
+                                cache().recordAsync(normalized, variant, library(), services()).whenComplete((unused, cacheError) -> CAPTURE_IN_FLIGHT.set(false));
                                 return;
                             }
                         }

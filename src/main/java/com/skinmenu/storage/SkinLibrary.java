@@ -18,6 +18,7 @@ import java.util.UUID;
 public final class SkinLibrary {
     private static final Type LIST_TYPE = new TypeToken<List<SkinEntry>>() {}.getType();
     private static final int MAX_SKIN_FILE_BYTES = 1024 * 1024;
+    private static final int MAX_NAME_LENGTH = 48;
 
     private final Path configDir;
     private final Path skinsDir;
@@ -47,6 +48,43 @@ public final class SkinLibrary {
         return Collections.unmodifiableList(new ArrayList<>(this.entries));
     }
 
+    public synchronized boolean hasAnyEntries() {
+        if (!this.loaded) {
+            load();
+        }
+        return !this.entries.isEmpty();
+    }
+
+    public synchronized boolean hasHash(String hash) {
+        if (hash == null || hash.isBlank()) {
+            return false;
+        }
+        if (!this.loaded) {
+            load();
+        }
+        for (SkinEntry entry : this.entries) {
+            if (hash.equalsIgnoreCase(entry.hash())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public synchronized boolean hasSourceUrl(String normalizedUrl) {
+        if (normalizedUrl == null || normalizedUrl.isBlank()) {
+            return false;
+        }
+        if (!this.loaded) {
+            load();
+        }
+        for (SkinEntry entry : this.entries) {
+            if (normalizedUrl.equals(entry.sourceUrl())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public synchronized void load() {
         this.entries.clear();
         this.loaded = true;
@@ -60,6 +98,7 @@ public final class SkinLibrary {
         if (parsed == null) {
             return;
         }
+        boolean migrated = false;
         for (SkinEntry entry : parsed) {
             if (entry == null || entry.id() == null || entry.fileName() == null || !isSafeFileName(entry.fileName())) {
                 continue;
@@ -68,8 +107,24 @@ public final class SkinLibrary {
             if (file != null && Files.isRegularFile(file)) {
                 String variant = "slim".equalsIgnoreCase(entry.variant()) ? "slim" : "classic";
                 String name = (entry.name() == null || entry.name().isBlank()) ? "Skin" : entry.name();
-                this.entries.add(new SkinEntry(entry.id(), name, entry.fileName(), variant, entry.addedAt()));
+                String hash = (entry.hash() == null || entry.hash().isBlank()) ? null : entry.hash();
+                String sourceUrl = SkinCache.normalizeTextureUrl(entry.sourceUrl());
+                if (hash == null) {
+                    try {
+                        hash = SkinImageUtils.computeSkinHash(Files.readAllBytes(file));
+                        migrated = true;
+                    } catch (IOException e) {
+                        SkinMenuClient.LOGGER.warn("Failed to compute hash for saved skin {}", entry.fileName(), e);
+                    }
+                }
+                if (entry.sourceUrl() != null && !entry.sourceUrl().equals(sourceUrl)) {
+                    migrated = true;
+                }
+                this.entries.add(new SkinEntry(entry.id(), name, entry.fileName(), variant, entry.addedAt(), hash, sourceUrl));
             }
+        }
+        if (migrated) {
+            JsonFileUtils.writeAtomic(this.configDir, this.indexFile, this.entries, LIST_TYPE);
         }
     }
 
@@ -85,23 +140,52 @@ public final class SkinLibrary {
             throw new IOException("Skin file must be a PNG under 1 MB.");
         }
         byte[] bytes = Files.readAllBytes(source);
+        String originalName = source.getFileName().toString();
+        String displayName = stripExtension(originalName);
+        return saveBytes(bytes, displayName, null, null);
+    }
+
+    public synchronized SkinEntry saveBytes(
+            byte[] bytes,
+            String displayName,
+            String variantOverrideOrNull,
+            String sourceUrlOrNull
+    ) throws IOException {
+        if (!this.loaded) {
+            load();
+        }
+        if (bytes == null || bytes.length == 0 || bytes.length > MAX_SKIN_FILE_BYTES) {
+            throw new IOException("Skin file must be a PNG under 1 MB.");
+        }
         if (!SkinImageUtils.hasPngHeader(bytes)) {
             throw new IOException("File is not a valid PNG image.");
         }
 
         String detectedVariant;
-        try (NativeImage image = NativeImage.read(bytes)) {
-            SkinImageUtils.validateSkinDimensions(image);
-            detectedVariant = SkinImageUtils.detectModelVariant(image);
+        String hash;
+        NativeImage raw = NativeImage.read(bytes);
+        try {
+            SkinImageUtils.validateSkinDimensions(raw);
+            detectedVariant = SkinImageUtils.detectModelVariant(raw);
+        } catch (IOException e) {
+            raw.close();
+            throw e;
+        }
+        try (NativeImage processed = SkinImageUtils.processSkinImage(raw)) {
+            hash = SkinImageUtils.computeSkinHash(processed);
         }
 
         Files.createDirectories(this.skinsDir);
-        String originalName = source.getFileName().toString();
-        String displayName = stripExtension(originalName);
-        if (displayName.isBlank()) {
-            displayName = "Skin";
+        String cleanedName = normalizeName(displayName);
+        if (cleanedName == null) {
+            cleanedName = "Skin";
         }
-        String fileBase = sanitizeFileName(displayName);
+        String variant = ("slim".equalsIgnoreCase(variantOverrideOrNull) || "classic".equalsIgnoreCase(variantOverrideOrNull))
+                ? variantOverrideOrNull.toLowerCase(Locale.ROOT)
+                : detectedVariant;
+        String normalizedUrl = SkinCache.normalizeTextureUrl(sourceUrlOrNull);
+
+        String fileBase = sanitizeFileName(cleanedName);
         String id = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         String targetFileName = fileBase + "-" + id.substring(0, 6) + ".png";
         Path target = resolveSafe(targetFileName);
@@ -110,10 +194,50 @@ public final class SkinLibrary {
         }
         Files.write(target, bytes);
 
-        SkinEntry entry = new SkinEntry(id, displayName, targetFileName, detectedVariant, System.currentTimeMillis());
+        SkinEntry entry = new SkinEntry(id, cleanedName, targetFileName, variant, System.currentTimeMillis(), hash, normalizedUrl);
         this.entries.add(0, entry);
         JsonFileUtils.writeAtomic(this.configDir, this.indexFile, this.entries, LIST_TYPE);
         return entry;
+    }
+
+    public synchronized void recordSourceUrl(String id, String rawUrl) {
+        String normalizedUrl = SkinCache.normalizeTextureUrl(rawUrl);
+        if (id == null || normalizedUrl == null) {
+            return;
+        }
+        if (!this.loaded) {
+            load();
+        }
+        for (int i = 0; i < this.entries.size(); i++) {
+            SkinEntry current = this.entries.get(i);
+            if (current.id().equals(id)) {
+                if (!normalizedUrl.equals(current.sourceUrl())) {
+                    this.entries.set(i, current.withSourceUrl(normalizedUrl));
+                    JsonFileUtils.writeAtomic(this.configDir, this.indexFile, this.entries, LIST_TYPE);
+                }
+                return;
+            }
+        }
+    }
+
+    public synchronized void recordSourceUrlForHash(String hash, String rawUrl) {
+        String normalizedUrl = SkinCache.normalizeTextureUrl(rawUrl);
+        if (hash == null || hash.isBlank() || normalizedUrl == null) {
+            return;
+        }
+        if (!this.loaded) {
+            load();
+        }
+        for (int i = 0; i < this.entries.size(); i++) {
+            SkinEntry current = this.entries.get(i);
+            if (hash.equalsIgnoreCase(current.hash())) {
+                if (!normalizedUrl.equals(current.sourceUrl())) {
+                    this.entries.set(i, current.withSourceUrl(normalizedUrl));
+                    JsonFileUtils.writeAtomic(this.configDir, this.indexFile, this.entries, LIST_TYPE);
+                }
+                return;
+            }
+        }
     }
 
     public synchronized SkinEntry updateVariant(String id, String variant) {
@@ -137,17 +261,8 @@ public final class SkinLibrary {
     }
 
     public synchronized SkinEntry rename(String id, String newName) {
-        if (newName == null) {
-            return null;
-        }
-        String cleaned = newName.trim();
-        if (cleaned.isEmpty()) {
-            return null;
-        }
-        if (cleaned.length() > 48) {
-            cleaned = cleaned.substring(0, 48).trim();
-        }
-        if (cleaned.isEmpty()) {
+        String cleaned = normalizeName(newName);
+        if (cleaned == null) {
             return null;
         }
         if (!this.loaded) {
@@ -166,6 +281,20 @@ public final class SkinLibrary {
             }
         }
         return null;
+    }
+
+    private static String normalizeName(String rawName) {
+        if (rawName == null) {
+            return null;
+        }
+        String cleaned = rawName.trim();
+        if (cleaned.isEmpty()) {
+            return null;
+        }
+        if (cleaned.length() > MAX_NAME_LENGTH) {
+            cleaned = cleaned.substring(0, MAX_NAME_LENGTH).trim();
+        }
+        return cleaned.isEmpty() ? null : cleaned;
     }
 
     public synchronized boolean delete(String id) {

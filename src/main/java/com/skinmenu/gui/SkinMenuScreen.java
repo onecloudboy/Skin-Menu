@@ -48,6 +48,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class SkinMenuScreen extends SkinCustomizationScreen {
@@ -860,6 +861,19 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             } else {
                 setStatus(Component.literal("Imported " + importedCount + " skins."), COLOR_SUCCESS);
             }
+            SkinMenuClient.cache().pruneSavedDuplicatesAsync(SkinMenuClient.library(), SkinMenuClient.services())
+                    .whenComplete((removedAny, error) -> {
+                        if (error != null || !Boolean.TRUE.equals(removedAny) || this.minecraft == null) {
+                            return;
+                        }
+                        this.minecraft.execute(() -> {
+                            if (this.closed) {
+                                return;
+                            }
+                            this.cachedSkins = SkinMenuClient.cache().getEntries();
+                            rebuildSkinOptions();
+                        });
+                    });
         } else if (lastError != null) {
             setStatus(Component.literal(lastError), COLOR_ERROR);
         }
@@ -885,6 +899,9 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     }
 
     private void deleteSelectedSkin() {
+        if (this.busy) {
+            return;
+        }
         cancelRename();
         SkinOption selected = findSkinOption(this.selectedSkinId);
         if (selected == null) {
@@ -911,9 +928,15 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     }
 
     private void applySelectedSkin() {
+        if (this.busy) {
+            return;
+        }
         commitRename();
+        if (this.busy) {
+            return;
+        }
         SkinOption option = findSkinOption(this.selectedSkinId);
-        if (option == null || this.busy) {
+        if (option == null) {
             return;
         }
 
@@ -1036,12 +1059,20 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                         rebuildSkinOptions();
 
                         // Resolve Mojang's newly assigned textures.minecraft.net URL under the new revision.
+                        final String appliedSavedId = option.id();
                         SkinMenuClient.services().fetchProfile().whenComplete((refreshed, refreshError) -> {
                             if (refreshError != null || refreshed == null || this.minecraft == null) {
                                 return;
                             }
                             if (SkinMenuClient.currentRevision() != refreshRevision) {
                                 return;
+                            }
+                            String refreshedUrl = refreshed.activeSkin() != null
+                                    ? SkinCache.normalizeTextureUrl(refreshed.activeSkin().url())
+                                    : null;
+                            if (refreshedUrl != null) {
+                                SkinMenuClient.library().recordSourceUrl(appliedSavedId, refreshedUrl);
+                                SkinMenuClient.cache().removeByUrl(refreshedUrl);
                             }
                             CompletableFuture<SkinCache.RecordResult> recordFuture =
                                     SkinMenuClient.applyFetchedProfile(refreshRevision, refreshed);
@@ -1730,14 +1761,72 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 rebuildSkinOptions();
                 setStatus(Component.translatable("skinmenu.status.renamed", updated.name()), COLOR_SUCCESS);
             }
-        } else {
-            CachedSkinEntry updated = SkinMenuClient.cache().rename(id, trimmed);
-            if (updated != null) {
-                this.cachedSkins = SkinMenuClient.cache().getEntries();
-                rebuildSkinOptions();
-                setStatus(Component.translatable("skinmenu.status.renamed", updated.name()), COLOR_SUCCESS);
-            }
+            return;
         }
+
+        CachedSkinEntry cached = option.cachedEntry();
+        String oldCachedKey = skinCacheKey(option);
+        this.busy = true;
+        setStatus(Component.translatable("skinmenu.status.saving_skin"), COLOR_LABEL);
+        updateButtonStates();
+
+        SkinMenuClient.services().downloadTexture(cached.url()).whenComplete((bytes, dlError) -> {
+            if (this.minecraft == null) {
+                return;
+            }
+            if (dlError != null || bytes == null) {
+                Throwable cause = dlError != null ? MinecraftServicesClient.unwrapCause(dlError) : null;
+                this.minecraft.execute(() -> {
+                    this.busy = false;
+                    if (!this.closed) {
+                        setStatus(Component.literal(friendlyError(cause)), COLOR_ERROR);
+                        updateButtonStates();
+                    }
+                });
+                return;
+            }
+
+            CompletableFuture.supplyAsync(() -> {
+                try {
+                    SkinEntry saved = SkinMenuClient.library().saveBytes(bytes, trimmed, cached.variant(), cached.url());
+                    SkinMenuClient.cache().removeByUrl(cached.url());
+                    return saved;
+                } catch (IOException e) {
+                    throw new CompletionException(e);
+                }
+            }).whenComplete((saved, saveError) -> {
+                this.minecraft.execute(() -> {
+                    this.busy = false;
+                    if (saveError != null || saved == null) {
+                        Throwable cause = saveError != null ? MinecraftServicesClient.unwrapCause(saveError) : null;
+                        if (!this.closed) {
+                            setStatus(Component.literal(friendlyError(cause)), COLOR_ERROR);
+                            updateButtonStates();
+                        }
+                        return;
+                    }
+
+                    try {
+                        Identifier newTexId = SkinMenuClient.skinManager().getOrRegisterSkinTexture(skinCacheKey(saved), bytes);
+                        this.skinTextureIds.put(saved.id(), newTexId);
+                    } catch (IOException e) {
+                        SkinMenuClient.LOGGER.warn("Saved renamed skin, but failed to register local texture", e);
+                    }
+                    this.skinTextureIds.remove(cached.id());
+                    this.failedTextureLoads.remove(oldCachedKey);
+                    SkinMenuClient.skinManager().releaseTexture(oldCachedKey);
+
+                    this.savedSkins = SkinMenuClient.library().getEntries();
+                    this.cachedSkins = SkinMenuClient.cache().getEntries();
+                    rebuildSkinOptions();
+                    if (!this.closed) {
+                        this.selectedSkinId = saved.id();
+                        setStatus(Component.translatable("skinmenu.status.saved_from_cache", saved.name()), COLOR_SUCCESS);
+                        updateButtonStates();
+                    }
+                });
+            });
+        });
     }
 
     private boolean handleCapeListClick(double mouseX, double mouseY) {

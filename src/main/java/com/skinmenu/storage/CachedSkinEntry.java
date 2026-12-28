@@ -19,10 +19,6 @@ public record CachedSkinEntry(
         return new CachedSkinEntry(id, url, name, normalized, firstSeenAt, lastSeenAt);
     }
 
-    public CachedSkinEntry withName(String newName) {
-        return new CachedSkinEntry(id, url, newName, variant, firstSeenAt, lastSeenAt);
-    }
-
     public CachedSkinEntry withSeen(long seenAt, String newVariantOrNull) {
         String updatedVariant = variant;
         if ("slim".equalsIgnoreCase(newVariantOrNull) || "classic".equalsIgnoreCase(newVariantOrNull)) {

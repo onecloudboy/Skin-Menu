@@ -40,5 +40,7 @@
   "skinmenu.status.cape_hidden": "Cape hidden. Others see it after rejoining or cache refresh.",
   "skinmenu.status.imported": "Imported %s",
   "skinmenu.status.renamed": "Renamed to %s",
+  "skinmenu.status.saving_skin": "Saving skin...",
+  "skinmenu.status.saved_from_cache": "Saved as %s",
   "skinmenu.status.deleted": "Deleted %s"
 }
