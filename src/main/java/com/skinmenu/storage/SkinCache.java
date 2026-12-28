@@ -1,18 +1,11 @@
 package com.skinmenu.storage;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
-import com.skinmenu.SkinMenuClient;
 
-import java.io.IOException;
 import java.lang.reflect.Type;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
@@ -23,9 +16,14 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class SkinCache {
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    public record RecordResult(CachedSkinEntry entry, boolean listChanged) {
+    }
+
     private static final Type LIST_TYPE = new TypeToken<List<CachedSkinEntry>>() {}.getType();
     private static final String ALLOWED_TEXTURE_HOST = "textures.minecraft.net";
     private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.ENGLISH);
@@ -35,6 +33,11 @@ public final class SkinCache {
     private final Path configDir;
     private final Path cacheFile;
     private final List<CachedSkinEntry> entries = new ArrayList<>();
+    private final ExecutorService diskExecutor = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "skinmenu-cache");
+        thread.setDaemon(true);
+        return thread;
+    });
     private boolean loaded;
 
     public SkinCache(Path configDir) {
@@ -52,39 +55,33 @@ public final class SkinCache {
     public synchronized void load() {
         this.entries.clear();
         this.loaded = true;
-        if (!Files.exists(this.cacheFile)) {
+        List<CachedSkinEntry> parsed = JsonFileUtils.read(this.cacheFile, LIST_TYPE);
+        if (parsed == null) {
             return;
         }
-        try {
-            String raw = Files.readString(this.cacheFile, StandardCharsets.UTF_8);
-            List<CachedSkinEntry> parsed = GSON.fromJson(raw, LIST_TYPE);
-            if (parsed == null) {
-                return;
+        for (CachedSkinEntry entry : parsed) {
+            if (entry == null || entry.url() == null) {
+                continue;
             }
-            for (CachedSkinEntry entry : parsed) {
-                if (entry == null || entry.url() == null) {
-                    continue;
-                }
-                String normalizedUrl = normalizeTextureUrl(entry.url());
-                if (normalizedUrl == null) {
-                    continue;
-                }
-                String id = (entry.id() == null || entry.id().isBlank()) ? buildId(normalizedUrl) : entry.id();
-                String variant = "slim".equalsIgnoreCase(entry.variant()) ? "slim" : "classic";
-                long firstSeen = entry.firstSeenAt() > 0L ? entry.firstSeenAt() : System.currentTimeMillis();
-                long lastSeen = entry.lastSeenAt() > 0L ? entry.lastSeenAt() : firstSeen;
-                String name = (entry.name() == null || entry.name().isBlank()) ? formatDate(firstSeen, false) : entry.name();
-                if (!containsUrl(normalizedUrl)) {
-                    this.entries.add(new CachedSkinEntry(id, normalizedUrl, name, variant, firstSeen, lastSeen));
-                }
+            String normalizedUrl = normalizeTextureUrl(entry.url());
+            if (normalizedUrl == null || containsUrl(normalizedUrl)) {
+                continue;
             }
-            this.entries.sort(Comparator.comparingLong(CachedSkinEntry::lastSeenAt).reversed());
-        } catch (Exception e) {
-            SkinMenuClient.LOGGER.warn("Failed to load skin cache {}", this.cacheFile, e);
+            String id = (entry.id() == null || entry.id().isBlank()) ? idForUrl(normalizedUrl) : entry.id();
+            String variant = "slim".equalsIgnoreCase(entry.variant()) ? "slim" : "classic";
+            long firstSeen = entry.firstSeenAt() > 0L ? entry.firstSeenAt() : System.currentTimeMillis();
+            long lastSeen = entry.lastSeenAt() > 0L ? entry.lastSeenAt() : firstSeen;
+            String name = (entry.name() == null || entry.name().isBlank()) ? formatDate(firstSeen, false) : entry.name();
+            this.entries.add(new CachedSkinEntry(id, normalizedUrl, name, variant, firstSeen, lastSeen));
         }
+        this.entries.sort(Comparator.comparingLong(CachedSkinEntry::lastSeenAt).reversed());
     }
 
-    public synchronized CachedSkinEntry record(String rawUrl, String variantOrNull) {
+    public CompletableFuture<RecordResult> recordAsync(String rawUrl, String variantOrNull) {
+        return CompletableFuture.supplyAsync(() -> record(rawUrl, variantOrNull), this.diskExecutor);
+    }
+
+    public synchronized RecordResult record(String rawUrl, String variantOrNull) {
         String normalizedUrl = normalizeTextureUrl(rawUrl);
         if (normalizedUrl == null) {
             return null;
@@ -108,30 +105,66 @@ public final class SkinCache {
                 if (variantChanged || movedToTop || staleTimestamp) {
                     this.entries.remove(i);
                     this.entries.add(0, updated);
-                    save();
+                    JsonFileUtils.writeAtomic(this.configDir, this.cacheFile, this.entries, LIST_TYPE);
                 }
-                return updated;
+                return new RecordResult(updated, variantChanged || movedToTop);
             }
         }
 
         String variant = normalizedVariant != null ? normalizedVariant : "classic";
         String name = generateDisplayName(now);
-        CachedSkinEntry entry = new CachedSkinEntry(buildId(normalizedUrl), normalizedUrl, name, variant, now, now);
+        CachedSkinEntry entry = new CachedSkinEntry(idForUrl(normalizedUrl), normalizedUrl, name, variant, now, now);
         this.entries.add(0, entry);
-        save();
-        return entry;
+        JsonFileUtils.writeAtomic(this.configDir, this.cacheFile, this.entries, LIST_TYPE);
+        return new RecordResult(entry, true);
     }
 
     public synchronized CachedSkinEntry updateVariant(String id, String variant) {
         if (!this.loaded) {
             load();
         }
+        String normalized = "slim".equalsIgnoreCase(variant) ? "slim" : "classic";
         for (int i = 0; i < this.entries.size(); i++) {
             CachedSkinEntry current = this.entries.get(i);
             if (current.id().equals(id)) {
-                CachedSkinEntry updated = current.withVariant(variant);
+                if (normalized.equalsIgnoreCase(current.variant())) {
+                    return current;
+                }
+                CachedSkinEntry updated = current.withVariant(normalized);
                 this.entries.set(i, updated);
-                save();
+                JsonFileUtils.writeAtomic(this.configDir, this.cacheFile, this.entries, LIST_TYPE);
+                return updated;
+            }
+        }
+        return null;
+    }
+
+    public synchronized CachedSkinEntry rename(String id, String newName) {
+        if (newName == null) {
+            return null;
+        }
+        String cleaned = newName.trim();
+        if (cleaned.isEmpty()) {
+            return null;
+        }
+        if (cleaned.length() > 48) {
+            cleaned = cleaned.substring(0, 48).trim();
+        }
+        if (cleaned.isEmpty()) {
+            return null;
+        }
+        if (!this.loaded) {
+            load();
+        }
+        for (int i = 0; i < this.entries.size(); i++) {
+            CachedSkinEntry current = this.entries.get(i);
+            if (current.id().equals(id)) {
+                if (cleaned.equals(current.name())) {
+                    return current;
+                }
+                CachedSkinEntry updated = current.withName(cleaned);
+                this.entries.set(i, updated);
+                JsonFileUtils.writeAtomic(this.configDir, this.cacheFile, this.entries, LIST_TYPE);
                 return updated;
             }
         }
@@ -145,7 +178,7 @@ public final class SkinCache {
         for (int i = 0; i < this.entries.size(); i++) {
             if (this.entries.get(i).id().equals(id)) {
                 this.entries.remove(i);
-                save();
+                JsonFileUtils.writeAtomic(this.configDir, this.cacheFile, this.entries, LIST_TYPE);
                 return true;
             }
         }
@@ -181,10 +214,23 @@ public final class SkinCache {
         }
     }
 
-    public static boolean isSameUrl(String a, String b) {
-        String normA = normalizeTextureUrl(a);
-        String normB = normalizeTextureUrl(b);
-        return normA != null && normA.equals(normB);
+    public static String idForUrl(String normalizedUrl) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(normalizedUrl.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(18);
+            hex.append("c_");
+            for (int i = 0; i < 8; i++) {
+                hex.append(String.format("%02x", hash[i]));
+            }
+            return hex.toString();
+        } catch (NoSuchAlgorithmException e) {
+            return "c_" + Integer.toHexString(normalizedUrl.hashCode());
+        }
+    }
+
+    public static String textureKeyForUrl(String normalizedUrl) {
+        return "cached_" + idForUrl(normalizedUrl);
     }
 
     private boolean containsUrl(String normalizedUrl) {
@@ -231,36 +277,5 @@ public final class SkinCache {
     private static String formatDate(long epochMillis, boolean includeTime) {
         DateTimeFormatter formatter = includeTime ? DATE_TIME_FORMAT : DATE_FORMAT;
         return formatter.format(Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()));
-    }
-
-    private static String buildId(String normalizedUrl) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(normalizedUrl.getBytes(StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder(18);
-            hex.append("c_");
-            for (int i = 0; i < 8; i++) {
-                hex.append(String.format("%02x", hash[i]));
-            }
-            return hex.toString();
-        } catch (NoSuchAlgorithmException e) {
-            return "c_" + Integer.toHexString(normalizedUrl.hashCode());
-        }
-    }
-
-    private void save() {
-        try {
-            Files.createDirectories(this.configDir);
-            Path temp = this.cacheFile.resolveSibling(this.cacheFile.getFileName().toString() + ".tmp");
-            String json = GSON.toJson(this.entries, LIST_TYPE);
-            Files.writeString(temp, json, StandardCharsets.UTF_8);
-            try {
-                Files.move(temp, this.cacheFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(temp, this.cacheFile, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } catch (IOException e) {
-            SkinMenuClient.LOGGER.warn("Failed to save skin cache {}", this.cacheFile, e);
-        }
     }
 }

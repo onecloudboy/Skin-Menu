@@ -8,6 +8,7 @@ import com.skinmenu.SkinMenuClient;
 import com.skinmenu.api.ProfileData.ApiException;
 import com.skinmenu.api.ProfileData.CapeInfo;
 import com.skinmenu.api.ProfileData.SkinInfo;
+import com.skinmenu.storage.SkinCache;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.User;
 
@@ -27,6 +28,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Function;
 
 public final class MinecraftServicesClient {
     private static final String BASE_URL = "https://api.minecraftservices.com";
@@ -34,7 +36,6 @@ public final class MinecraftServicesClient {
     private static final String SKINS_URL = BASE_URL + "/minecraft/profile/skins";
     private static final String ACTIVE_SKIN_URL = BASE_URL + "/minecraft/profile/skins/active";
     private static final String ACTIVE_CAPE_URL = BASE_URL + "/minecraft/profile/capes/active";
-    private static final String ALLOWED_TEXTURE_HOST = "textures.minecraft.net";
     private static final int MAX_TEXTURE_BYTES = 2 * 1024 * 1024;
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(20);
@@ -43,7 +44,7 @@ public final class MinecraftServicesClient {
     private final HttpClient httpClient;
 
     public MinecraftServicesClient() {
-        this.executor = Executors.newFixedThreadPool(4, runnable -> {
+        this.executor = Executors.newFixedThreadPool(2, runnable -> {
             Thread thread = new Thread(runnable, "skinmenu-io");
             thread.setDaemon(true);
             return thread;
@@ -78,34 +79,34 @@ public final class MinecraftServicesClient {
         return token;
     }
 
-    public CompletableFuture<ProfileData> fetchProfile() {
+    private <T> CompletableFuture<T> withAuthToken(Function<String, CompletableFuture<T>> action) {
         String token;
         try {
             token = requireToken();
         } catch (ApiException e) {
             return CompletableFuture.failedFuture(e);
         }
-        HttpRequest request = HttpRequest.newBuilder(URI.create(PROFILE_URL))
-                .timeout(REQUEST_TIMEOUT)
-                .header("Authorization", "Bearer " + token)
-                .header("Accept", "application/json")
-                .GET()
-                .build();
-        return sendStringAsync(request).thenApply(response -> {
-            ensureSuccess(response.statusCode(), response.body());
-            return parseProfile(response.body());
+        return action.apply(token);
+    }
+
+    public CompletableFuture<ProfileData> fetchProfile() {
+        return withAuthToken(token -> {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(PROFILE_URL))
+                    .timeout(REQUEST_TIMEOUT)
+                    .header("Authorization", "Bearer " + token)
+                    .header("Accept", "application/json")
+                    .GET()
+                    .build();
+            return sendStringAsync(request).thenApply(response -> {
+                ensureSuccess(response.statusCode(), response.body());
+                return parseProfile(response.body());
+            });
         });
     }
 
     public CompletableFuture<Void> uploadSkin(byte[] pngBytes, String variant) {
-        String token;
-        try {
-            token = requireToken();
-        } catch (ApiException e) {
-            return CompletableFuture.failedFuture(e);
-        }
         String normalizedVariant = "slim".equalsIgnoreCase(variant) ? "slim" : "classic";
-        return CompletableFuture.supplyAsync(() -> {
+        return withAuthToken(token -> CompletableFuture.supplyAsync(() -> {
             String boundary = "----SkinMenu" + UUID.randomUUID().toString().replace("-", "");
             byte[] body = buildMultipartBody(boundary, normalizedVariant, pngBytes);
             return HttpRequest.newBuilder(URI.create(SKINS_URL))
@@ -116,60 +117,48 @@ public final class MinecraftServicesClient {
                     .build();
         }, this.executor).thenCompose(this::sendStringAsync).thenAccept(response -> {
             ensureSuccess(response.statusCode(), response.body());
-        });
+        }));
     }
 
     public CompletableFuture<Void> resetSkin() {
-        String token;
-        try {
-            token = requireToken();
-        } catch (ApiException e) {
-            return CompletableFuture.failedFuture(e);
-        }
-        HttpRequest request = HttpRequest.newBuilder(URI.create(ACTIVE_SKIN_URL))
-                .timeout(REQUEST_TIMEOUT)
-                .header("Authorization", "Bearer " + token)
-                .DELETE()
-                .build();
-        return sendStringAsync(request).thenAccept(response -> {
-            ensureSuccess(response.statusCode(), response.body());
+        return withAuthToken(token -> {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(ACTIVE_SKIN_URL))
+                    .timeout(REQUEST_TIMEOUT)
+                    .header("Authorization", "Bearer " + token)
+                    .DELETE()
+                    .build();
+            return sendStringAsync(request).thenAccept(response -> {
+                ensureSuccess(response.statusCode(), response.body());
+            });
         });
     }
 
     public CompletableFuture<Void> equipCape(String capeId) {
-        String token;
-        try {
-            token = requireToken();
-        } catch (ApiException e) {
-            return CompletableFuture.failedFuture(e);
-        }
-        JsonObject payload = new JsonObject();
-        payload.addProperty("capeId", capeId);
-        HttpRequest request = HttpRequest.newBuilder(URI.create(ACTIVE_CAPE_URL))
-                .timeout(REQUEST_TIMEOUT)
-                .header("Authorization", "Bearer " + token)
-                .header("Content-Type", "application/json")
-                .PUT(HttpRequest.BodyPublishers.ofString(payload.toString(), StandardCharsets.UTF_8))
-                .build();
-        return sendStringAsync(request).thenAccept(response -> {
-            ensureSuccess(response.statusCode(), response.body());
+        return withAuthToken(token -> {
+            JsonObject payload = new JsonObject();
+            payload.addProperty("capeId", capeId);
+            HttpRequest request = HttpRequest.newBuilder(URI.create(ACTIVE_CAPE_URL))
+                    .timeout(REQUEST_TIMEOUT)
+                    .header("Authorization", "Bearer " + token)
+                    .header("Content-Type", "application/json")
+                    .PUT(HttpRequest.BodyPublishers.ofString(payload.toString(), StandardCharsets.UTF_8))
+                    .build();
+            return sendStringAsync(request).thenAccept(response -> {
+                ensureSuccess(response.statusCode(), response.body());
+            });
         });
     }
 
     public CompletableFuture<Void> hideCape() {
-        String token;
-        try {
-            token = requireToken();
-        } catch (ApiException e) {
-            return CompletableFuture.failedFuture(e);
-        }
-        HttpRequest request = HttpRequest.newBuilder(URI.create(ACTIVE_CAPE_URL))
-                .timeout(REQUEST_TIMEOUT)
-                .header("Authorization", "Bearer " + token)
-                .DELETE()
-                .build();
-        return sendStringAsync(request).thenAccept(response -> {
-            ensureSuccess(response.statusCode(), response.body());
+        return withAuthToken(token -> {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(ACTIVE_CAPE_URL))
+                    .timeout(REQUEST_TIMEOUT)
+                    .header("Authorization", "Bearer " + token)
+                    .DELETE()
+                    .build();
+            return sendStringAsync(request).thenAccept(response -> {
+                ensureSuccess(response.statusCode(), response.body());
+            });
         });
     }
 
@@ -221,29 +210,12 @@ public final class MinecraftServicesClient {
                 }, this.executor);
     }
 
-    private URI normalizeTextureUri(String rawUrl) {
-        if (rawUrl == null || rawUrl.isBlank()) {
-            throw new ApiException("Missing texture URL.", -1, false);
+    private static URI normalizeTextureUri(String rawUrl) {
+        String normalized = SkinCache.normalizeTextureUrl(rawUrl);
+        if (normalized == null) {
+            throw new ApiException("Blocked invalid or unexpected texture URL.", -1, false);
         }
-        URI parsed;
-        try {
-            parsed = URI.create(rawUrl.trim());
-        } catch (IllegalArgumentException e) {
-            throw new ApiException("Invalid texture URL.", e);
-        }
-        String host = parsed.getHost();
-        if (host == null || !ALLOWED_TEXTURE_HOST.equalsIgnoreCase(host)) {
-            throw new ApiException("Blocked unexpected texture host.", -1, false);
-        }
-        String scheme = parsed.getScheme();
-        if (scheme == null || (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme))) {
-            throw new ApiException("Blocked unsupported texture scheme.", -1, false);
-        }
-        try {
-            return new URI("https", parsed.getUserInfo(), host, -1, parsed.getPath(), parsed.getQuery(), null);
-        } catch (Exception e) {
-            throw new ApiException("Invalid texture URI.", e);
-        }
+        return URI.create(normalized);
     }
 
     private CompletableFuture<HttpResponse<String>> sendStringAsync(HttpRequest request) {
@@ -261,7 +233,7 @@ public final class MinecraftServicesClient {
                 });
     }
 
-    private static Throwable unwrapCause(Throwable error) {
+    public static Throwable unwrapCause(Throwable error) {
         Throwable current = error;
         while (current.getCause() != null && current.getClass().getName().endsWith("CompletionException")) {
             current = current.getCause();

@@ -1,5 +1,6 @@
 package com.skinmenu.gui;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import com.skinmenu.SkinMenuClient;
 import com.skinmenu.api.MinecraftServicesClient;
 import com.skinmenu.api.ProfileData;
@@ -13,9 +14,12 @@ import net.minecraft.client.Options;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.CycleButton;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.options.SkinCustomizationScreen;
+import net.minecraft.client.input.CharacterEvent;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.resources.DefaultPlayerSkin;
@@ -95,6 +99,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     private static final int SKIN_ROW_HEIGHT = 28;
     private static final int CAPE_ROW_HEIGHT = 36;
     private static final int ROW_GAP = 2;
+    private static final int MAX_SKIN_NAME_LENGTH = 48;
 
     private final AtomicBoolean fileDialogOpen = new AtomicBoolean(false);
     private final Map<String, Identifier> skinTextureIds = new HashMap<>();
@@ -114,6 +119,8 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
 
     private String selectedSkinId = CURRENT_SKIN_ID;
     private String selectedCapeId = NO_CAPE_ID;
+    private String renamingSkinId;
+    private EditBox renameBox;
     private String activeAccountSkinUrl;
     private List<SkinEntry> savedSkins = List.of();
     private List<CachedSkinEntry> cachedSkins = List.of();
@@ -159,6 +166,13 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
 
     public SkinMenuScreen(Screen lastScreen, Options options) {
         super(lastScreen, options);
+        this.profileData = SkinMenuClient.lastProfile();
+        this.activeAccountSkinUrl = SkinMenuClient.activeAccountSkinUrl();
+        if (this.profileData != null) {
+            this.ownedCapes = this.profileData.capes();
+            CapeInfo activeCape = this.profileData.activeCape();
+            this.selectedCapeId = activeCape != null ? activeCape.id() : NO_CAPE_ID;
+        }
     }
 
     @Override
@@ -169,6 +183,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     @Override
     protected void init() {
         this.closed = false;
+        cancelRename();
         if (this.previewWidget != null) {
             this.savedYaw = this.previewWidget.getYaw();
             this.savedPitch = this.previewWidget.getPitch();
@@ -186,9 +201,6 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         this.savedSkins = SkinMenuClient.library().getEntries();
         this.cachedSkins = SkinMenuClient.cache().getEntries();
         rebuildSkinOptions();
-        if (!CURRENT_SKIN_ID.equals(this.selectedSkinId) && findSkinOption(this.selectedSkinId) == null) {
-            this.selectedSkinId = CURRENT_SKIN_ID;
-        }
 
         computeLayout();
 
@@ -228,14 +240,12 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 .bounds(this.rightX + (tabW + tabGap) * 2, this.contentTop, lastTabW, 20)
                 .build());
 
-        // Tab-specific controls
         switch (this.activeTab) {
             case SKIN -> initSkinTabControls();
             case CAPE -> initCapeTabControls();
             case PARTS -> initPartsTabControls();
         }
 
-        // Footer Done button
         int doneW = Math.min(160, Math.max(120, this.width / 3));
         addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, btn -> onClose())
                 .bounds((this.width - doneW) / 2, this.height - 25, doneW, 20)
@@ -244,6 +254,9 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         updateButtonStates();
         preloadSavedSkinTextures();
         ensureSelectedTextureLoaded();
+        if (this.profileData != null) {
+            preloadRemoteTextures(this.profileData);
+        }
         loadLocalAccountSkin();
 
         if (!this.profileLoadedOnce && !this.profileLoading) {
@@ -336,18 +349,15 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         int btnW = (this.rightW - colGap) / 2;
         int rightBtnW = this.rightW - btnW - colGap;
 
-        PlayerModelPart[] parts = PlayerModelPart.values();
         int index = 0;
-        for (PlayerModelPart part : parts) {
+        for (PlayerModelPart part : PlayerModelPart.values()) {
             int col = index % 2;
             int row = index / 2;
             int bx = this.rightX + (col == 0 ? 0 : btnW + colGap);
             int by = this.panelTop + row * (20 + rowGap);
             int bw = col == 0 ? btnW : rightBtnW;
             CycleButton<Boolean> button = CycleButton.onOffBuilder(this.options.isModelPartEnabled(part))
-                    .create(bx, by, bw, 20, part.getName(), (cycleButton, value) -> {
-                        this.options.setModelPart(part, value);
-                    });
+                    .create(bx, by, bw, 20, part.getName(), (cycleButton, value) -> this.options.setModelPart(part, value));
             addRenderableWidget(button);
             index++;
         }
@@ -368,6 +378,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         if (this.activeTab == tab) {
             return;
         }
+        commitRename();
         this.activeTab = tab;
         this.resetConfirmUntilMs = 0;
         if (this.previewWidget != null) {
@@ -473,6 +484,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         }
         this.accountSkinLoading = true;
         final var mc = this.minecraft;
+        final long expectedRevision = SkinMenuClient.currentRevision();
         CompletableFuture.supplyAsync(() -> {
             try {
                 return mc.getGameProfile();
@@ -487,6 +499,9 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             }
             mc.execute(() -> mc.getSkinManager().get(profile).whenComplete((optSkin, error) -> mc.execute(() -> {
                 this.accountSkinLoading = false;
+                if (this.closed) {
+                    return;
+                }
                 if (error != null) {
                     SkinMenuClient.LOGGER.warn("Failed to load local account skin from SkinManager", error);
                     return;
@@ -494,14 +509,17 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 if (optSkin != null && optSkin.isPresent()) {
                     PlayerSkin skin = optSkin.get();
                     this.cachedAccountSkin = skin;
-                    if (skin.body() instanceof ClientAsset.DownloadedTexture downloaded) {
+                    // Only seed activeAccountSkinUrl/cache from SkinManager when offline and no live profile URL exists.
+                    if (this.sessionOffline && this.activeAccountSkinUrl == null
+                            && SkinMenuClient.currentRevision() == expectedRevision
+                            && skin.body() instanceof ClientAsset.DownloadedTexture downloaded) {
                         String normalized = SkinCache.normalizeTextureUrl(downloaded.url());
                         if (normalized != null) {
-                            if (this.activeAccountSkinUrl == null) {
-                                this.activeAccountSkinUrl = normalized;
-                            }
                             String variant = skin.model() == PlayerModelType.SLIM ? "slim" : "classic";
-                            recordCachedSkinAsync(normalized, variant);
+                            SkinMenuClient.markLocalProfileChange(this.profileData, normalized, variant);
+                            this.activeAccountSkinUrl = normalized;
+                            this.cachedSkins = SkinMenuClient.cache().getEntries();
+                            rebuildSkinOptions();
                         }
                     }
                 }
@@ -520,6 +538,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         }
 
         this.profileLoading = true;
+        final long expectedRevision = SkinMenuClient.currentRevision();
         if (userTriggered || this.activeTab == Tab.CAPE) {
             setStatus(Component.translatable("skinmenu.status.loading_profile"), COLOR_LABEL);
         }
@@ -532,27 +551,32 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             this.minecraft.execute(() -> {
                 this.profileLoading = false;
                 if (error != null) {
-                    Throwable cause = unwrap(error);
+                    Throwable cause = MinecraftServicesClient.unwrapCause(error);
                     SkinMenuClient.LOGGER.warn("Failed to load Minecraft profile: {}", friendlyError(cause), cause);
                     if (cause instanceof ApiException api && api.isUnauthorized()) {
                         this.sessionOffline = true;
                     }
-                    setStatus(Component.literal(friendlyError(cause)), COLOR_ERROR);
-                    updateButtonStates();
+                    if (!this.closed) {
+                        setStatus(Component.literal(friendlyError(cause)), COLOR_ERROR);
+                        updateButtonStates();
+                    }
                     return;
                 }
+
+                // Ignore stale responses superseded by a newer apply/reset action.
+                if (SkinMenuClient.currentRevision() != expectedRevision) {
+                    if (!this.closed) {
+                        updateButtonStates();
+                    }
+                    return;
+                }
+
+                CompletableFuture<SkinCache.RecordResult> recordFuture = SkinMenuClient.applyFetchedProfile(expectedRevision, data);
                 this.sessionOffline = false;
                 this.profileData = data;
                 this.ownedCapes = data.capes();
-                if (data.activeSkin() != null && !data.activeSkin().url().isBlank()) {
-                    String normalized = SkinCache.normalizeTextureUrl(data.activeSkin().url());
-                    if (normalized != null) {
-                        this.activeAccountSkinUrl = normalized;
-                        recordCachedSkinAsync(normalized, data.activeSkin().variant());
-                    }
-                } else {
-                    this.activeAccountSkinUrl = null;
-                }
+                this.activeAccountSkinUrl = SkinMenuClient.activeAccountSkinUrl();
+
                 CapeInfo activeCape = data.activeCape();
                 if (userTriggered || NO_CAPE_ID.equals(this.selectedCapeId)) {
                     this.selectedCapeId = activeCape != null ? activeCape.id() : NO_CAPE_ID;
@@ -560,27 +584,43 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                     this.selectedCapeId = activeCape != null ? activeCape.id() : NO_CAPE_ID;
                 }
 
-                rebuildSkinOptions();
-                preloadRemoteTextures(data);
-                if (userTriggered) {
-                    String name = data.name().isBlank() ? services.currentUsername() : data.name();
-                    setStatus(Component.literal("Synced profile for " + name + "."), COLOR_SUCCESS);
-                } else if (!this.busy) {
-                    String name = data.name().isBlank() ? services.currentUsername() : data.name();
-                    setStatus(Component.literal("Signed in as " + name), COLOR_LABEL);
+                if (!this.closed) {
+                    rebuildSkinOptions();
+                    preloadRemoteTextures(data);
+                    if (userTriggered) {
+                        String name = data.name().isBlank() ? services.currentUsername() : data.name();
+                        setStatus(Component.literal("Synced profile for " + name + "."), COLOR_SUCCESS);
+                    } else if (!this.busy) {
+                        String name = data.name().isBlank() ? services.currentUsername() : data.name();
+                        setStatus(Component.literal("Signed in as " + name), COLOR_LABEL);
+                    }
+                    updateButtonStates();
                 }
-                updateButtonStates();
+
+                recordFuture.whenComplete((result, cacheError) -> {
+                    if (cacheError != null || result == null || !result.listChanged() || this.minecraft == null) {
+                        return;
+                    }
+                    this.minecraft.execute(() -> {
+                        if (this.closed) {
+                            return;
+                        }
+                        this.cachedSkins = SkinMenuClient.cache().getEntries();
+                        rebuildSkinOptions();
+                    });
+                });
             });
         });
     }
 
-    private void rebuildSkinOptions() {
+    private boolean rebuildSkinOptions() {
+        String previousSelection = this.selectedSkinId;
         List<SkinOption> options = new ArrayList<>();
         for (SkinEntry entry : this.savedSkins) {
             options.add(new SkinOption(entry.id(), entry.name(), entry.variant(), OptionKind.SAVED, entry, null));
         }
         for (CachedSkinEntry entry : this.cachedSkins) {
-            if (this.activeAccountSkinUrl != null && SkinCache.isSameUrl(this.activeAccountSkinUrl, entry.url())) {
+            if (this.activeAccountSkinUrl != null && this.activeAccountSkinUrl.equals(entry.url())) {
                 continue;
             }
             options.add(new SkinOption(entry.id(), entry.name(), entry.variant(), OptionKind.CACHED, null, entry));
@@ -589,50 +629,34 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         if (!CURRENT_SKIN_ID.equals(this.selectedSkinId) && findSkinOption(this.selectedSkinId) == null) {
             this.selectedSkinId = CURRENT_SKIN_ID;
         }
-    }
-
-    private void recordCachedSkinAsync(String url, String variant) {
-        if (this.minecraft == null || url == null || url.isBlank()) {
-            return;
+        if (this.renamingSkinId != null && findSkinOption(this.renamingSkinId) == null) {
+            cancelRename();
         }
-        final var mc = this.minecraft;
-        CompletableFuture.supplyAsync(() -> SkinMenuClient.cache().record(url, variant))
-                .whenComplete((recorded, error) -> {
-                    if (error != null || recorded == null) {
-                        return;
-                    }
-                    mc.execute(() -> {
-                        this.cachedSkins = SkinMenuClient.cache().getEntries();
-                        rebuildSkinOptions();
-                        updateButtonStates();
-                    });
-                });
+        return !previousSelection.equals(this.selectedSkinId);
     }
 
     private void ensureSelectedTextureLoaded() {
         SkinOption selected = findSkinOption(this.selectedSkinId);
         if (selected != null && selected.kind() == OptionKind.CACHED) {
-            ensureCachedTextureLoaded(selected.cachedEntry());
+            ensureRemoteSkinLoaded(selected.cachedEntry().url(), selected.id(), selected.cachedEntry().name());
         }
     }
 
-    private void ensureCachedTextureLoaded(CachedSkinEntry entry) {
-        if (entry == null) {
+    private void ensureRemoteSkinLoaded(String rawUrl, String slotId, String label) {
+        String normalizedUrl = SkinCache.normalizeTextureUrl(rawUrl);
+        if (normalizedUrl == null) {
             return;
         }
-        String key = cachedTextureKey(entry);
-        if (this.skinTextureIds.containsKey(entry.id())) {
-            return;
-        }
-        Identifier cached = SkinMenuClient.skinManager().getCachedTexture(key);
-        if (cached != null) {
-            this.skinTextureIds.put(entry.id(), cached);
+        String key = SkinCache.textureKeyForUrl(normalizedUrl);
+        Identifier existing = SkinMenuClient.skinManager().getCachedTexture(key);
+        if (existing != null) {
+            this.skinTextureIds.put(slotId, existing);
             return;
         }
         if (this.failedTextureLoads.contains(key) || !this.pendingTextureLoads.add(key)) {
             return;
         }
-        SkinMenuClient.services().downloadTexture(entry.url()).whenComplete((bytes, error) -> {
+        SkinMenuClient.services().downloadTexture(normalizedUrl).whenComplete((bytes, error) -> {
             if (this.minecraft == null) {
                 return;
             }
@@ -641,16 +665,23 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 if (error != null || bytes == null) {
                     this.failedTextureLoads.add(key);
                     if (error != null) {
-                        SkinMenuClient.LOGGER.debug("Failed to download cached skin preview from {}", entry.url(), unwrap(error));
+                        SkinMenuClient.LOGGER.warn("Failed to download skin texture for {} from {}",
+                                label, normalizedUrl, MinecraftServicesClient.unwrapCause(error));
                     }
                     return;
                 }
                 try {
                     Identifier id = SkinMenuClient.skinManager().getOrRegisterSkinTexture(key, bytes);
-                    this.skinTextureIds.put(entry.id(), id);
+                    this.skinTextureIds.put(slotId, id);
+                    // Also populate CURRENT_SKIN_ID or matching cached slot so both share one GPU texture.
+                    if (normalizedUrl.equals(this.activeAccountSkinUrl)) {
+                        this.skinTextureIds.put(CURRENT_SKIN_ID, id);
+                    }
+                    String cachedId = SkinCache.idForUrl(normalizedUrl);
+                    this.skinTextureIds.put(cachedId, id);
                 } catch (IOException e) {
                     this.failedTextureLoads.add(key);
-                    SkinMenuClient.LOGGER.warn("Failed to register cached skin preview {}", entry.name(), e);
+                    SkinMenuClient.LOGGER.warn("Failed to register skin texture for {}", label, e);
                 }
             });
         });
@@ -679,7 +710,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 }
                 this.minecraft.execute(() -> {
                     this.pendingTextureLoads.remove(key);
-                    if (error != null || bytes == null) {
+                    if (this.closed || error != null || bytes == null) {
                         return;
                     }
                     try {
@@ -695,38 +726,11 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
 
     private void preloadRemoteTextures(ProfileData data) {
         if (data.activeSkin() != null && !data.activeSkin().url().isBlank()) {
-            String url = data.activeSkin().url();
-            String key = "remote_skin_" + Integer.toHexString(url.hashCode());
-            Identifier cached = SkinMenuClient.skinManager().getCachedTexture(key);
-            if (cached != null) {
-                this.skinTextureIds.put(CURRENT_SKIN_ID, cached);
-            } else if (this.pendingTextureLoads.add(key)) {
-                SkinMenuClient.services().downloadTexture(url).whenComplete((bytes, error) -> {
-                    if (this.minecraft == null) {
-                        return;
-                    }
-                    this.minecraft.execute(() -> {
-                        this.pendingTextureLoads.remove(key);
-                        if (error != null) {
-                            SkinMenuClient.LOGGER.warn("Failed to download active account skin texture from {}", url, unwrap(error));
-                            return;
-                        }
-                        if (bytes == null) {
-                            return;
-                        }
-                        try {
-                            Identifier id = SkinMenuClient.skinManager().getOrRegisterSkinTexture(key, bytes);
-                            this.skinTextureIds.put(CURRENT_SKIN_ID, id);
-                        } catch (IOException e) {
-                            SkinMenuClient.LOGGER.warn("Failed to register active account skin texture", e);
-                        }
-                    });
-                });
-            }
+            ensureRemoteSkinLoaded(data.activeSkin().url(), CURRENT_SKIN_ID, "current account skin");
         }
 
         for (CapeInfo cape : data.capes()) {
-            String key = "remote_cape_" + cape.id() + "_" + Integer.toHexString(cape.url().hashCode());
+            String key = capeTextureKey(cape);
             Identifier cached = SkinMenuClient.skinManager().getCachedTexture(key);
             if (cached != null) {
                 this.capeTextureIds.put(cape.id(), cached);
@@ -742,7 +746,8 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 this.minecraft.execute(() -> {
                     this.pendingTextureLoads.remove(key);
                     if (error != null) {
-                        SkinMenuClient.LOGGER.warn("Failed to download cape texture {} from {}", cape.alias(), cape.url(), unwrap(error));
+                        SkinMenuClient.LOGGER.warn("Failed to download cape texture {} from {}",
+                                cape.alias(), cape.url(), MinecraftServicesClient.unwrapCause(error));
                         return;
                     }
                     if (bytes == null) {
@@ -789,6 +794,9 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             if (this.minecraft != null) {
                 this.minecraft.execute(() -> {
                     this.fileDialogOpen.set(false);
+                    if (this.closed) {
+                        return;
+                    }
                     if (dialogError != null) {
                         SkinMenuClient.LOGGER.warn("Native file dialog unavailable", dialogError);
                         setStatus(Component.literal("File picker unavailable. Drag and drop a PNG onto this screen."), COLOR_WARNING);
@@ -814,6 +822,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     }
 
     private void importPaths(List<Path> paths) {
+        commitRename();
         SkinEntry lastImported = null;
         int importedCount = 0;
         String lastError = null;
@@ -868,16 +877,15 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 rebuildSkinOptions();
                 updateButtonStates();
             }
-        } else {
-            if (SkinMenuClient.cache().updateVariant(selected.id(), next) != null) {
-                this.cachedSkins = SkinMenuClient.cache().getEntries();
-                rebuildSkinOptions();
-                updateButtonStates();
-            }
+        } else if (SkinMenuClient.cache().updateVariant(selected.id(), next) != null) {
+            this.cachedSkins = SkinMenuClient.cache().getEntries();
+            rebuildSkinOptions();
+            updateButtonStates();
         }
     }
 
     private void deleteSelectedSkin() {
+        cancelRename();
         SkinOption selected = findSkinOption(this.selectedSkinId);
         if (selected == null) {
             return;
@@ -903,6 +911,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     }
 
     private void applySelectedSkin() {
+        commitRename();
         SkinOption option = findSkinOption(this.selectedSkinId);
         if (option == null || this.busy) {
             return;
@@ -933,7 +942,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 return;
             }
             if (readError != null || pngBytes == null) {
-                Throwable cause = unwrap(readError);
+                Throwable cause = readError != null ? MinecraftServicesClient.unwrapCause(readError) : null;
                 this.minecraft.execute(() -> {
                     this.busy = false;
                     if (!this.closed) {
@@ -956,11 +965,17 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                                 modelType,
                                 texId
                         );
-                        setStatus(Component.translatable("skinmenu.status.skin_previewed"), COLOR_WARNING);
+                        if (!this.closed) {
+                            setStatus(Component.translatable("skinmenu.status.skin_previewed"), COLOR_WARNING);
+                        }
                     } catch (IOException e) {
-                        setStatus(Component.literal(e.getMessage() != null ? e.getMessage() : "Failed to load skin."), COLOR_ERROR);
+                        if (!this.closed) {
+                            setStatus(Component.literal(e.getMessage() != null ? e.getMessage() : "Failed to load skin."), COLOR_ERROR);
+                        }
                     }
-                    updateButtonStates();
+                    if (!this.closed) {
+                        updateButtonStates();
+                    }
                 });
                 return;
             }
@@ -972,7 +987,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 this.minecraft.execute(() -> {
                     this.busy = false;
                     if (error != null) {
-                        Throwable cause = unwrap(error);
+                        Throwable cause = MinecraftServicesClient.unwrapCause(error);
                         if (cause instanceof ApiException api && api.isUnauthorized()) {
                             this.sessionOffline = true;
                         }
@@ -998,36 +1013,52 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
 
                     if (option.kind() == OptionKind.CACHED) {
                         String appliedUrl = option.cachedEntry().url();
+                        ProfileData updatedProfile = this.profileData != null
+                                ? new ProfileData(this.profileData.id(), this.profileData.name(),
+                                new SkinInfo("", appliedUrl, variant, true), this.profileData.capes())
+                                : null;
+                        SkinMenuClient.markLocalProfileChange(updatedProfile, appliedUrl, variant);
+                        this.profileData = updatedProfile;
                         this.activeAccountSkinUrl = appliedUrl;
                         this.selectedSkinId = CURRENT_SKIN_ID;
-                        if (this.profileData != null) {
-                            SkinInfo updatedSkin = new SkinInfo("", appliedUrl, variant, true);
-                            this.profileData = new ProfileData(this.profileData.id(), this.profileData.name(), updatedSkin, this.profileData.capes());
-                        }
-                        recordCachedSkinAsync(appliedUrl, variant);
+                        this.cachedSkins = SkinMenuClient.cache().getEntries();
                         rebuildSkinOptions();
                     } else {
-                        if (this.profileData != null) {
-                            SkinInfo updatedSkin = new SkinInfo("", "", variant, true);
-                            this.profileData = new ProfileData(this.profileData.id(), this.profileData.name(), updatedSkin, this.profileData.capes());
-                        }
-                        // Fetch the new textures.minecraft.net URL assigned by Mojang so it is captured in cache.json.
+                        ProfileData updatedProfile = this.profileData != null
+                                ? new ProfileData(this.profileData.id(), this.profileData.name(),
+                                new SkinInfo("", "", variant, true), this.profileData.capes())
+                                : null;
+                        long refreshRevision = SkinMenuClient.markLocalProfileChange(updatedProfile, null, null);
+                        this.profileData = updatedProfile;
+                        this.activeAccountSkinUrl = null;
+                        this.selectedSkinId = CURRENT_SKIN_ID;
+                        this.cachedSkins = SkinMenuClient.cache().getEntries();
+                        rebuildSkinOptions();
+
+                        // Resolve Mojang's newly assigned textures.minecraft.net URL under the new revision.
                         SkinMenuClient.services().fetchProfile().whenComplete((refreshed, refreshError) -> {
                             if (refreshError != null || refreshed == null || this.minecraft == null) {
                                 return;
                             }
-                            if (refreshed.activeSkin() != null && !refreshed.activeSkin().url().isBlank()) {
-                                String normalized = SkinCache.normalizeTextureUrl(refreshed.activeSkin().url());
-                                if (normalized != null) {
-                                    SkinMenuClient.cache().record(normalized, refreshed.activeSkin().variant());
-                                    this.minecraft.execute(() -> {
-                                        this.activeAccountSkinUrl = normalized;
-                                        this.cachedSkins = SkinMenuClient.cache().getEntries();
-                                        this.profileData = refreshed;
-                                        rebuildSkinOptions();
-                                    });
-                                }
+                            if (SkinMenuClient.currentRevision() != refreshRevision) {
+                                return;
                             }
+                            CompletableFuture<SkinCache.RecordResult> recordFuture =
+                                    SkinMenuClient.applyFetchedProfile(refreshRevision, refreshed);
+                            recordFuture.whenComplete((unusedRecord, cacheError) -> {
+                                if (this.minecraft == null || SkinMenuClient.currentRevision() != refreshRevision) {
+                                    return;
+                                }
+                                this.minecraft.execute(() -> {
+                                    if (this.closed || SkinMenuClient.currentRevision() != refreshRevision) {
+                                        return;
+                                    }
+                                    this.profileData = refreshed;
+                                    this.activeAccountSkinUrl = SkinMenuClient.activeAccountSkinUrl();
+                                    this.cachedSkins = SkinMenuClient.cache().getEntries();
+                                    rebuildSkinOptions();
+                                });
+                            });
                         });
                     }
 
@@ -1044,6 +1075,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         if (this.busy) {
             return;
         }
+        cancelRename();
         long now = System.currentTimeMillis();
         if (this.resetConfirmUntilMs <= now) {
             this.resetConfirmUntilMs = now + 5000L;
@@ -1079,7 +1111,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             this.minecraft.execute(() -> {
                 this.busy = false;
                 if (error != null) {
-                    Throwable cause = unwrap(error);
+                    Throwable cause = MinecraftServicesClient.unwrapCause(error);
                     if (cause instanceof ApiException api && api.isUnauthorized()) {
                         this.sessionOffline = true;
                     }
@@ -1092,10 +1124,13 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
 
                 SkinMenuClient.skinManager().applyBodyOverride(defaultSkin.body(), defaultSkin.model(), null);
                 this.skinTextureIds.remove(CURRENT_SKIN_ID);
+                ProfileData updatedProfile = this.profileData != null
+                        ? new ProfileData(this.profileData.id(), this.profileData.name(), null, this.profileData.capes())
+                        : null;
+                SkinMenuClient.markLocalProfileChange(updatedProfile, null, null);
+                this.profileData = updatedProfile;
                 this.activeAccountSkinUrl = null;
-                if (this.profileData != null) {
-                    this.profileData = new ProfileData(this.profileData.id(), this.profileData.name(), null, this.profileData.capes());
-                }
+                this.cachedSkins = SkinMenuClient.cache().getEntries();
                 rebuildSkinOptions();
                 if (!this.closed) {
                     this.selectedSkinId = CURRENT_SKIN_ID;
@@ -1132,7 +1167,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             this.minecraft.execute(() -> {
                 this.busy = false;
                 if (error != null) {
-                    Throwable cause = unwrap(error);
+                    Throwable cause = MinecraftServicesClient.unwrapCause(error);
                     if (cause instanceof ApiException api && api.isUnauthorized()) {
                         this.sessionOffline = true;
                     }
@@ -1149,12 +1184,15 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                     updatedCapes.add(new CapeInfo(cape.id(), cape.alias(), cape.url(), active));
                 }
                 this.ownedCapes = List.copyOf(updatedCapes);
-                this.profileData = new ProfileData(
+                ProfileData updatedProfile = new ProfileData(
                         this.profileData.id(),
                         this.profileData.name(),
                         this.profileData.activeSkin(),
                         this.ownedCapes
                 );
+                String activeVariant = this.profileData.activeSkin() != null ? this.profileData.activeSkin().variant() : null;
+                SkinMenuClient.markLocalProfileChange(updatedProfile, this.activeAccountSkinUrl, activeVariant);
+                this.profileData = updatedProfile;
 
                 if (hide) {
                     SkinMenuClient.skinManager().applyCapeOverride(null, null);
@@ -1166,13 +1204,14 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                                 texId
                         );
                     } else {
-                        String key = "remote_cape_" + chosen.id() + "_" + Integer.toHexString(chosen.url().hashCode());
+                        String key = capeTextureKey(chosen);
                         SkinMenuClient.services().downloadTexture(chosen.url()).whenComplete((bytes, dlError) -> {
                             if (this.minecraft == null) {
                                 return;
                             }
                             if (dlError != null) {
-                                SkinMenuClient.LOGGER.warn("Failed to download equipped cape texture {} from {}", chosen.alias(), chosen.url(), unwrap(dlError));
+                                SkinMenuClient.LOGGER.warn("Failed to download equipped cape texture {} from {}",
+                                        chosen.alias(), chosen.url(), MinecraftServicesClient.unwrapCause(dlError));
                                 return;
                             }
                             if (bytes == null) {
@@ -1213,6 +1252,9 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         PlayerModelType model = base.model();
         if (CURRENT_SKIN_ID.equals(this.selectedSkinId)) {
             Identifier currentTex = this.skinTextureIds.get(CURRENT_SKIN_ID);
+            if (currentTex == null && this.activeAccountSkinUrl != null) {
+                currentTex = SkinMenuClient.skinManager().getCachedTexture(SkinCache.textureKeyForUrl(this.activeAccountSkinUrl));
+            }
             if (currentTex != null) {
                 body = new ClientAsset.ResourceTexture(currentTex, currentTex);
                 if (this.profileData != null && this.profileData.activeSkin() != null) {
@@ -1246,11 +1288,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         } else if (this.profileData != null) {
             CapeInfo active = this.profileData.activeCape();
             if (active == null) {
-                if (SkinMenuClient.skinManager().hasOverride()) {
-                    cape = base.cape();
-                } else {
-                    cape = null;
-                }
+                cape = SkinMenuClient.skinManager().hasCapeOverride() ? base.cape() : null;
                 elytra = null;
             } else {
                 Identifier capeTex = this.capeTextureIds.get(active.id());
@@ -1280,50 +1318,47 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        // Header & footer separators matching vanilla options screens
         Identifier headerSep = this.minecraft.level == null ? HEADER_SEPARATOR : INWORLD_HEADER_SEPARATOR;
         Identifier footerSep = this.minecraft.level == null ? FOOTER_SEPARATOR : INWORLD_FOOTER_SEPARATOR;
         graphics.blit(RenderPipelines.GUI_TEXTURED, headerSep, 0, 30, 0.0f, 0.0f, this.width, 2, 32, 2);
         graphics.blit(RenderPipelines.GUI_TEXTURED, footerSep, 0, this.height - 42, 0.0f, 0.0f, this.width, 2, 32, 2);
 
-        // Title
         graphics.centeredText(this.font, this.title, this.width / 2, 11, COLOR_WHITE);
 
-        // Panel content behind/around widgets
         if (this.activeTab == Tab.SKIN) {
-            renderSkinList(graphics, mouseX, mouseY);
+            renderSkinList(graphics, mouseX, mouseY, partialTick);
         } else if (this.activeTab == Tab.CAPE) {
             renderCapeList(graphics, mouseX, mouseY);
         } else {
             graphics.fill(this.rightX, this.panelTop - 2, this.rightX + this.rightW, this.contentBottom, 0x33000000);
         }
 
-        // Standard widgets (buttons, 3D preview, toggles)
         super.extractRenderState(graphics, mouseX, mouseY, partialTick);
 
-        // Status line above Done button
         if (!this.statusMessage.getString().isEmpty()) {
             String trimmed = this.font.plainSubstrByWidth(this.statusMessage.getString(), this.width - 24);
             graphics.centeredText(this.font, trimmed, this.width / 2, this.height - 37, this.statusColor);
         }
     }
 
-    private void renderSkinList(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
+    private void renderSkinList(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         graphics.fill(this.listX, this.listY, this.listX + this.listW, this.listY + this.listH, COLOR_PANEL_BG);
         graphics.outline(this.listX, this.listY, this.listW, this.listH, COLOR_PANEL_BORDER);
 
         clampScrolls();
         int pad = 4;
-        int totalItems = 1 + this.skinOptions.size();
         int innerW = this.listW - pad * 2 - (getSkinMaxScroll() > 0 ? 6 : 0);
+        boolean hoverRenameHint = false;
 
         graphics.enableScissor(this.listX + 1, this.listY + 1, this.listX + this.listW - 1, this.listY + this.listH - 1);
         try {
             int yCursor = this.listY + pad - (int) this.skinScrollOffset;
             boolean insideList = isInsideList(mouseX, mouseY);
 
-            // Pinned current account skin card
             Identifier currentTex = this.skinTextureIds.get(CURRENT_SKIN_ID);
+            if (currentTex == null && this.activeAccountSkinUrl != null) {
+                currentTex = SkinMenuClient.skinManager().getCachedTexture(SkinCache.textureKeyForUrl(this.activeAccountSkinUrl));
+            }
             if (currentTex == null) {
                 currentTex = getBaseLocalSkin().body().texturePath();
             }
@@ -1333,23 +1368,38 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             String currentBadge = capitalizeVariant(getDisplayedModelVariant(null));
             boolean currentSelected = CURRENT_SKIN_ID.equals(this.selectedSkinId);
             boolean currentHovered = insideList && isInsideRect(mouseX, mouseY, this.listX + pad, yCursor, innerW, SKIN_ROW_HEIGHT);
-            drawSkinRow(graphics, this.listX + pad, yCursor, innerW, currentTex, currentLabel, currentBadge, currentSelected, currentHovered);
+            drawSkinRow(graphics, this.listX + pad, yCursor, innerW, currentTex, currentLabel, currentBadge, currentSelected, currentHovered, false);
             yCursor += SKIN_ROW_HEIGHT + ROW_GAP;
 
-            // Saved and cached skins (lazy-loads cached previews near viewport)
             for (SkinOption option : this.skinOptions) {
                 boolean nearViewport = (yCursor + SKIN_ROW_HEIGHT >= this.listY - 80) && (yCursor <= this.listY + this.listH + 80);
                 if (option.kind() == OptionKind.CACHED && (nearViewport || option.id().equals(this.selectedSkinId))) {
-                    ensureCachedTextureLoaded(option.cachedEntry());
+                    ensureRemoteSkinLoaded(option.cachedEntry().url(), option.id(), option.cachedEntry().name());
                 }
                 boolean selected = option.id().equals(this.selectedSkinId);
                 boolean hovered = insideList && isInsideRect(mouseX, mouseY, this.listX + pad, yCursor, innerW, SKIN_ROW_HEIGHT);
+                boolean editing = option.id().equals(this.renamingSkinId) && this.renameBox != null;
+                if (!editing && selected && !isRenaming() && !this.busy && hovered
+                        && isOverSkinRowName(mouseX, mouseY, this.listX + pad, yCursor, innerW, option)) {
+                    hoverRenameHint = true;
+                }
                 Identifier tex = this.skinTextureIds.get(option.id());
-                drawSkinRow(graphics, this.listX + pad, yCursor, innerW, tex, option.name(), option.badgeText(), selected, hovered);
+                drawSkinRow(graphics, this.listX + pad, yCursor, innerW, tex, option.name(), option.badgeText(), selected, hovered, editing);
+                if (editing) {
+                    this.renameBox.setX(this.listX + pad + 30);
+                    this.renameBox.setY(yCursor + 10);
+                    int boxX = this.renameBox.getX() - 2;
+                    int boxY = this.renameBox.getY() - 4;
+                    int boxW = this.renameBox.getWidth() + 4;
+                    int boxH = 16;
+                    graphics.fill(boxX, boxY, boxX + boxW, boxY + boxH, 0xFF000000);
+                    graphics.outline(boxX, boxY, boxW, boxH, COLOR_WHITE);
+                    this.renameBox.extractRenderState(graphics, mouseX, mouseY, partialTick);
+                }
                 yCursor += SKIN_ROW_HEIGHT + ROW_GAP;
             }
 
-            if (this.skinOptions.isEmpty() && totalItems == 1) {
+            if (this.skinOptions.isEmpty()) {
                 int hintY = yCursor + 6;
                 if (hintY + 18 < this.listY + this.listH) {
                     graphics.textWithWordWrap(this.font, Component.translatable("skinmenu.skin.empty"),
@@ -1360,6 +1410,9 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             graphics.disableScissor();
         }
         drawScrollbar(graphics, this.listX + this.listW - 5, this.listY + 2, this.listH - 4, this.skinScrollOffset, getSkinMaxScroll());
+        if (hoverRenameHint) {
+            graphics.setTooltipForNextFrame(this.font, Component.translatable("skinmenu.skin.rename_hint"), mouseX, mouseY);
+        }
     }
 
     private void drawSkinRow(
@@ -1371,7 +1424,8 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             String title,
             String badge,
             boolean selected,
-            boolean hovered
+            boolean hovered,
+            boolean editing
     ) {
         int bg = selected ? COLOR_ROW_SELECTED : (hovered ? COLOR_ROW_HOVER : COLOR_ROW_BG);
         graphics.fill(x, y, x + w, y + SKIN_ROW_HEIGHT, bg);
@@ -1389,10 +1443,12 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         }
 
         int badgeW = this.font.width(badge);
-        int textX = headX + 26;
-        int maxTitleW = Math.max(20, w - 34 - badgeW - 6);
-        String clipped = this.font.plainSubstrByWidth(title, maxTitleW);
-        graphics.text(this.font, clipped, textX, y + 10, COLOR_WHITE, false);
+        if (!editing) {
+            int textX = headX + 26;
+            int maxTitleW = Math.max(20, w - 34 - badgeW - 6);
+            String clipped = this.font.plainSubstrByWidth(title, maxTitleW);
+            graphics.text(this.font, clipped, textX, y + 10, COLOR_WHITE, false);
+        }
         graphics.text(this.font, badge, x + w - badgeW - 6, y + 10, selected ? COLOR_LABEL : COLOR_MUTED, false);
     }
 
@@ -1426,7 +1482,6 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         try {
             int yCursor = this.listY + pad - (int) this.capeScrollOffset;
 
-            // "No Cape" option
             boolean noneSelected = NO_CAPE_ID.equals(this.selectedCapeId);
             boolean noneActive = activeCape == null;
             boolean noneHovered = insideList && isInsideRect(mouseX, mouseY, this.listX + pad, yCursor, innerW, CAPE_ROW_HEIGHT);
@@ -1438,8 +1493,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 boolean selected = cape.id().equals(this.selectedCapeId);
                 boolean hovered = insideList && isInsideRect(mouseX, mouseY, this.listX + pad, yCursor, innerW, CAPE_ROW_HEIGHT);
                 Identifier tex = this.capeTextureIds.get(cape.id());
-                String key = "remote_cape_" + cape.id() + "_" + Integer.toHexString(cape.url().hashCode());
-                boolean loading = tex == null && this.pendingTextureLoads.contains(key);
+                boolean loading = tex == null && this.pendingTextureLoads.contains(capeTextureKey(cape));
                 drawCapeRow(graphics, this.listX + pad, yCursor, innerW, tex, loading, cape.displayName(), cape.active(), selected, hovered);
                 yCursor += CAPE_ROW_HEIGHT + ROW_GAP;
             }
@@ -1530,6 +1584,16 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
 
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        if (isRenaming()) {
+            int boxX = this.renameBox.getX() - 2;
+            int boxY = this.renameBox.getY() - 4;
+            int boxW = this.renameBox.getWidth() + 4;
+            if (event.button() == 0 && isInsideRect(event.x(), event.y(), boxX, boxY, boxW, 16)) {
+                this.renameBox.mouseClicked(event, doubleClick);
+                return true;
+            }
+            commitRename();
+        }
         if (event.button() == 0 && isInsideList(event.x(), event.y())) {
             if (this.activeTab == Tab.SKIN && handleSkinListClick(event.x(), event.y())) {
                 return true;
@@ -1539,6 +1603,40 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             }
         }
         return super.mouseClicked(event, doubleClick);
+    }
+
+    @Override
+    public boolean mouseDragged(MouseButtonEvent event, double dragX, double dragY) {
+        if (isRenaming() && this.renameBox.mouseDragged(event, dragX, dragY)) {
+            return true;
+        }
+        return super.mouseDragged(event, dragX, dragY);
+    }
+
+    @Override
+    public boolean keyPressed(KeyEvent event) {
+        if (isRenaming()) {
+            if (event.key() == InputConstants.KEY_RETURN || event.key() == InputConstants.KEY_NUMPADENTER) {
+                commitRename();
+                return true;
+            }
+            if (event.key() == InputConstants.KEY_ESCAPE) {
+                cancelRename();
+                return true;
+            }
+            this.renameBox.keyPressed(event);
+            return true;
+        }
+        return super.keyPressed(event);
+    }
+
+    @Override
+    public boolean charTyped(CharacterEvent event) {
+        if (isRenaming()) {
+            this.renameBox.charTyped(event);
+            return true;
+        }
+        return super.charTyped(event);
     }
 
     private boolean handleSkinListClick(double mouseX, double mouseY) {
@@ -1556,6 +1654,11 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
 
         for (SkinOption option : this.skinOptions) {
             if (isInsideRect(mouseX, mouseY, this.listX + pad, yCursor, innerW, SKIN_ROW_HEIGHT)) {
+                if (option.id().equals(this.selectedSkinId) && !this.busy
+                        && isOverSkinRowName(mouseX, mouseY, this.listX + pad, yCursor, innerW, option)) {
+                    startRename(option, this.listX + pad, yCursor, innerW);
+                    return true;
+                }
                 this.selectedSkinId = option.id();
                 this.resetConfirmUntilMs = 0;
                 ensureSelectedTextureLoaded();
@@ -1565,6 +1668,76 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             yCursor += SKIN_ROW_HEIGHT + ROW_GAP;
         }
         return false;
+    }
+
+    private boolean isRenaming() {
+        return this.renameBox != null && this.renamingSkinId != null;
+    }
+
+    private boolean isOverSkinRowName(double mouseX, double mouseY, int rowX, int rowY, int rowW, SkinOption option) {
+        int textX = rowX + 30;
+        int badgeW = this.font.width(option.badgeText());
+        int maxTitleW = Math.max(20, rowW - 34 - badgeW - 6);
+        String clipped = this.font.plainSubstrByWidth(option.name(), maxTitleW);
+        int hitW = Math.min(maxTitleW + 4, Math.max(24, this.font.width(clipped) + 4));
+        return isInsideRect(mouseX, mouseY, textX - 2, rowY + 6, hitW, 16);
+    }
+
+    private void startRename(SkinOption option, int rowX, int rowY, int rowW) {
+        int badgeW = this.font.width(option.badgeText());
+        int editX = rowX + 30;
+        int editY = rowY + 10;
+        int editW = Math.max(36, rowW - 34 - badgeW - 10);
+        EditBox box = new EditBox(this.font, editX, editY, editW, 11, Component.empty());
+        box.setMaxLength(MAX_SKIN_NAME_LENGTH);
+        box.setBordered(false);
+        box.setTextColor(COLOR_WHITE);
+        box.setEditable(true);
+        box.setValue(option.name());
+        box.setFocused(true);
+        box.moveCursorToEnd(false);
+        box.setHighlightPos(0);
+        this.renameBox = box;
+        this.renamingSkinId = option.id();
+    }
+
+    private void cancelRename() {
+        this.renameBox = null;
+        this.renamingSkinId = null;
+    }
+
+    private void commitRename() {
+        if (!isRenaming()) {
+            return;
+        }
+        String id = this.renamingSkinId;
+        String rawValue = this.renameBox.getValue();
+        cancelRename();
+
+        SkinOption option = findSkinOption(id);
+        if (option == null || rawValue == null) {
+            return;
+        }
+        String trimmed = rawValue.trim();
+        if (trimmed.isEmpty() || trimmed.equals(option.name())) {
+            return;
+        }
+
+        if (option.kind() == OptionKind.SAVED) {
+            SkinEntry updated = SkinMenuClient.library().rename(id, trimmed);
+            if (updated != null) {
+                this.savedSkins = SkinMenuClient.library().getEntries();
+                rebuildSkinOptions();
+                setStatus(Component.translatable("skinmenu.status.renamed", updated.name()), COLOR_SUCCESS);
+            }
+        } else {
+            CachedSkinEntry updated = SkinMenuClient.cache().rename(id, trimmed);
+            if (updated != null) {
+                this.cachedSkins = SkinMenuClient.cache().getEntries();
+                rebuildSkinOptions();
+                setStatus(Component.translatable("skinmenu.status.renamed", updated.name()), COLOR_SUCCESS);
+            }
+        }
     }
 
     private boolean handleCapeListClick(double mouseX, double mouseY) {
@@ -1597,6 +1770,9 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
         if (isInsideList(mouseX, mouseY)) {
             if (this.activeTab == Tab.SKIN) {
+                if (isRenaming()) {
+                    commitRename();
+                }
                 this.skinScrollOffset = Mth.clamp(this.skinScrollOffset - scrollY * 18.0, 0.0, getSkinMaxScroll());
                 return true;
             }
@@ -1666,26 +1842,18 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         return "saved_" + entry.id() + "_" + entry.addedAt();
     }
 
-    private static String cachedTextureKey(CachedSkinEntry entry) {
-        return "cached_" + entry.id();
-    }
-
     private static String skinCacheKey(SkinOption option) {
         return option.kind() == OptionKind.SAVED
                 ? skinCacheKey(option.savedEntry())
-                : cachedTextureKey(option.cachedEntry());
+                : SkinCache.textureKeyForUrl(option.cachedEntry().url());
+    }
+
+    private static String capeTextureKey(CapeInfo cape) {
+        return "remote_cape_" + cape.id() + "_" + Integer.toHexString(cape.url().hashCode());
     }
 
     private static String capitalizeVariant(String variant) {
         return "slim".equalsIgnoreCase(variant) ? "Slim" : "Classic";
-    }
-
-    private static Throwable unwrap(Throwable error) {
-        Throwable current = error;
-        while (current.getCause() != null && current.getClass().getName().endsWith("CompletionException")) {
-            current = current.getCause();
-        }
-        return current;
     }
 
     private static String friendlyError(Throwable error) {
@@ -1698,6 +1866,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     @Override
     public void removed() {
         this.closed = true;
+        cancelRename();
         super.removed();
     }
 }

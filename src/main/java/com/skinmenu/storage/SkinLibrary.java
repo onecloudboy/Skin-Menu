@@ -1,7 +1,5 @@
 package com.skinmenu.storage;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.skinmenu.SkinMenuClient;
@@ -9,11 +7,8 @@ import com.skinmenu.texture.SkinImageUtils;
 
 import java.io.IOException;
 import java.lang.reflect.Type;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -21,7 +16,6 @@ import java.util.Locale;
 import java.util.UUID;
 
 public final class SkinLibrary {
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Type LIST_TYPE = new TypeToken<List<SkinEntry>>() {}.getType();
     private static final int MAX_SKIN_FILE_BYTES = 1024 * 1024;
 
@@ -62,31 +56,20 @@ public final class SkinLibrary {
             SkinMenuClient.LOGGER.warn("Could not create skins directory", e);
             return;
         }
-        if (!Files.exists(this.indexFile)) {
+        List<SkinEntry> parsed = JsonFileUtils.read(this.indexFile, LIST_TYPE);
+        if (parsed == null) {
             return;
         }
-        try {
-            String raw = Files.readString(this.indexFile, StandardCharsets.UTF_8);
-            List<SkinEntry> parsed = GSON.fromJson(raw, LIST_TYPE);
-            if (parsed == null) {
-                return;
+        for (SkinEntry entry : parsed) {
+            if (entry == null || entry.id() == null || entry.fileName() == null || !isSafeFileName(entry.fileName())) {
+                continue;
             }
-            for (SkinEntry entry : parsed) {
-                if (entry == null || entry.id() == null || entry.fileName() == null) {
-                    continue;
-                }
-                if (!isSafeFileName(entry.fileName())) {
-                    continue;
-                }
-                Path file = resolveSafe(entry.fileName());
-                if (file != null && Files.isRegularFile(file)) {
-                    String variant = "slim".equalsIgnoreCase(entry.variant()) ? "slim" : "classic";
-                    String name = (entry.name() == null || entry.name().isBlank()) ? "Skin" : entry.name();
-                    this.entries.add(new SkinEntry(entry.id(), name, entry.fileName(), variant, entry.addedAt()));
-                }
+            Path file = resolveSafe(entry.fileName());
+            if (file != null && Files.isRegularFile(file)) {
+                String variant = "slim".equalsIgnoreCase(entry.variant()) ? "slim" : "classic";
+                String name = (entry.name() == null || entry.name().isBlank()) ? "Skin" : entry.name();
+                this.entries.add(new SkinEntry(entry.id(), name, entry.fileName(), variant, entry.addedAt()));
             }
-        } catch (Exception e) {
-            SkinMenuClient.LOGGER.warn("Failed to load skins index {}", this.indexFile, e);
         }
     }
 
@@ -129,7 +112,7 @@ public final class SkinLibrary {
 
         SkinEntry entry = new SkinEntry(id, displayName, targetFileName, detectedVariant, System.currentTimeMillis());
         this.entries.add(0, entry);
-        save();
+        JsonFileUtils.writeAtomic(this.configDir, this.indexFile, this.entries, LIST_TYPE);
         return entry;
     }
 
@@ -137,12 +120,48 @@ public final class SkinLibrary {
         if (!this.loaded) {
             load();
         }
+        String normalized = "slim".equalsIgnoreCase(variant) ? "slim" : "classic";
         for (int i = 0; i < this.entries.size(); i++) {
             SkinEntry current = this.entries.get(i);
             if (current.id().equals(id)) {
-                SkinEntry updated = current.withVariant(variant);
+                if (normalized.equalsIgnoreCase(current.variant())) {
+                    return current;
+                }
+                SkinEntry updated = current.withVariant(normalized);
                 this.entries.set(i, updated);
-                save();
+                JsonFileUtils.writeAtomic(this.configDir, this.indexFile, this.entries, LIST_TYPE);
+                return updated;
+            }
+        }
+        return null;
+    }
+
+    public synchronized SkinEntry rename(String id, String newName) {
+        if (newName == null) {
+            return null;
+        }
+        String cleaned = newName.trim();
+        if (cleaned.isEmpty()) {
+            return null;
+        }
+        if (cleaned.length() > 48) {
+            cleaned = cleaned.substring(0, 48).trim();
+        }
+        if (cleaned.isEmpty()) {
+            return null;
+        }
+        if (!this.loaded) {
+            load();
+        }
+        for (int i = 0; i < this.entries.size(); i++) {
+            SkinEntry current = this.entries.get(i);
+            if (current.id().equals(id)) {
+                if (cleaned.equals(current.name())) {
+                    return current;
+                }
+                SkinEntry updated = current.withName(cleaned);
+                this.entries.set(i, updated);
+                JsonFileUtils.writeAtomic(this.configDir, this.indexFile, this.entries, LIST_TYPE);
                 return updated;
             }
         }
@@ -157,7 +176,7 @@ public final class SkinLibrary {
             SkinEntry entry = this.entries.get(i);
             if (entry.id().equals(id)) {
                 this.entries.remove(i);
-                save();
+                JsonFileUtils.writeAtomic(this.configDir, this.indexFile, this.entries, LIST_TYPE);
                 Path file = resolveSafe(entry.fileName());
                 if (file != null) {
                     try {
@@ -178,22 +197,6 @@ public final class SkinLibrary {
             throw new IOException("Saved skin file is missing.");
         }
         return Files.readAllBytes(file);
-    }
-
-    private void save() {
-        try {
-            Files.createDirectories(this.configDir);
-            Path temp = this.configDir.resolve("skins.json.tmp");
-            String json = GSON.toJson(this.entries, LIST_TYPE);
-            Files.writeString(temp, json, StandardCharsets.UTF_8);
-            try {
-                Files.move(temp, this.indexFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(temp, this.indexFile, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } catch (IOException e) {
-            SkinMenuClient.LOGGER.warn("Failed to save skins index {}", this.indexFile, e);
-        }
     }
 
     private Path resolveSafe(String fileName) {

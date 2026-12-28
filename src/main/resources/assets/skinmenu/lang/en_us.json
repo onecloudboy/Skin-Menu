@@ -11,6 +11,7 @@
   "skinmenu.skin.model.classic": "Classic",
   "skinmenu.skin.model.slim": "Slim",
   "skinmenu.skin.delete": "Delete",
+  "skinmenu.skin.rename_hint": "Click name to rename",
   "skinmenu.skin.apply": "Apply Skin",
   "skinmenu.skin.apply.offline": "Preview Skin",
   "skinmenu.skin.reset": "Reset Skin",
@@ -38,5 +39,6 @@
   "skinmenu.status.cape_applied": "Cape updated. Others see it after rejoining or cache refresh.",
   "skinmenu.status.cape_hidden": "Cape hidden. Others see it after rejoining or cache refresh.",
   "skinmenu.status.imported": "Imported %s",
+  "skinmenu.status.renamed": "Renamed to %s",
   "skinmenu.status.deleted": "Deleted %s"
 }

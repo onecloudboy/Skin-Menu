@@ -1,5 +1,7 @@
 package com.skinmenu.storage;
 
+import java.util.Locale;
+
 public record CachedSkinEntry(
         String id,
         String url,
@@ -17,10 +19,14 @@ public record CachedSkinEntry(
         return new CachedSkinEntry(id, url, name, normalized, firstSeenAt, lastSeenAt);
     }
 
+    public CachedSkinEntry withName(String newName) {
+        return new CachedSkinEntry(id, url, newName, variant, firstSeenAt, lastSeenAt);
+    }
+
     public CachedSkinEntry withSeen(long seenAt, String newVariantOrNull) {
         String updatedVariant = variant;
         if ("slim".equalsIgnoreCase(newVariantOrNull) || "classic".equalsIgnoreCase(newVariantOrNull)) {
-            updatedVariant = newVariantOrNull.toLowerCase(java.util.Locale.ROOT);
+            updatedVariant = newVariantOrNull.toLowerCase(Locale.ROOT);
         }
         return new CachedSkinEntry(id, url, name, updatedVariant, firstSeenAt, Math.max(lastSeenAt, seenAt));
     }

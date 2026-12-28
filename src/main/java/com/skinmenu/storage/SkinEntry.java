@@ -15,4 +15,8 @@ public record SkinEntry(
         String normalized = "slim".equalsIgnoreCase(newVariant) ? "slim" : "classic";
         return new SkinEntry(id, name, fileName, normalized, addedAt);
     }
+
+    public SkinEntry withName(String newName) {
+        return new SkinEntry(id, newName, fileName, variant, addedAt);
+    }
 }

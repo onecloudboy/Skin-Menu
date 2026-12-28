@@ -100,6 +100,10 @@ public final class LocalSkinManager {
         this.hasCapeOverride = true;
     }
 
+    public boolean hasCapeOverride() {
+        return this.hasCapeOverride;
+    }
+
     public boolean hasOverride() {
         return this.hasBodyOverride || this.hasCapeOverride;
     }
