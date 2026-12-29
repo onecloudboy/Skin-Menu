@@ -4,23 +4,14 @@ Upgrades the in-game Skin Customization screen so you can change your Minecraft 
 
 ## Features
 
-- Replaces the vanilla `Options > Skin Customization` screen with a tabbed layout: `Skin`, `Cape`, and `Options`.
-- Optional Mod Menu integration (opens Skin Menu from Mod Menu's config button, no Fabric API required) with a custom mod logo.
-- Interactive 3D player preview with drag rotation, inertia, double-click front reset, head tracking, and compact top-right `Flip`, `Play`/`Pause`, and `Elytra` controls that live-reflect outer skin layers, model type, capes, and elytra wings.
-- Skin management:
-  - Import 64x64 or 64x32 PNG skins from a local file, direct image URL, or Java Edition player username via `+ Import`, or drag and drop PNG files onto the screen.
-  - Auto-detects `Classic` vs `Slim` arm models on import and lets you toggle the model per saved skin.
-  - Stores a local skin library under `config/skinmenu/skins/`.
-  - Automatically caches previously worn skin URLs in `config/skinmenu/cache.json` (no PNG files downloaded to disk, no entry cap) on startup, world/server join, opening Skin Customization, and applying a skin, including skins changed outside the mod.
-  - Supports deleting both saved and cached skins from the menu.
-  - Uploads skins directly through the official Minecraft Services API using your active launcher session token, and updates your local player immediately.
-- Cape management:
-  - Fetches all capes owned on your account and shows cape thumbnails.
-  - Equip any owned cape or hide your active cape directly in-game.
-- Organizes the `Options` tab with a `Parts` sub-section containing all vanilla toggles (Cape, Jacket, Sleeves, Pants Legs, Hat, and Main Hand), plus a `Cape` sub-section with `Cape on Elytra Only` to automatically toggle the vanilla Cape part based on whether an elytra is equipped.
-- Gracefully handles offline sessions by allowing local skin previews without crashing or spamming errors.
-- Clean 33px footer with auto-clearing status messages on the left, centered `Done`, and a right-aligned account box with attached profile refresh button that reflects offline status in yellow.
-- Prompts with a `"Rejoin?"` pop-up after applying a skin or cape in multiplayer so you can reconnect immediately (skipped on the main menu, offline previews, singleplayer/LAN host worlds, and Realms).
+- **In-game skin & cape switching:** Replaces `Options > Skin Customization` with `Skin`, `Cape`, and `Options` tabs (also accessible from Mod Menu, no Fabric API required).
+- **Interactive 3D preview:** Drag to rotate, double-click to reset, flip around, toggle a walk animation, and preview capes or elytra.
+- **Easy skin imports:** Add PNG skins from a file, direct image link, or player username, or drag and drop PNGs onto the menu.
+- **Skin library & history:** Automatically remembers skins you have worn before, detects `Classic` vs `Slim` models, and lets you rename, change models, or delete entries.
+- **Cape switcher:** View all capes owned on your account and equip or hide them in-game.
+- **Cape on Elytra Only:** Automatically turns your cape on while wearing an elytra and off when you take it off, alongside the vanilla skin part toggles.
+- **Quick rejoin prompt:** After changing your skin or cape on a multiplayer server, offers to rejoin so other players see the update.
+- **Offline preview:** Lets you preview skins locally when offline.
 
 ## Requirements
 
