@@ -17,6 +17,7 @@ final class PreviewIcons {
     private static final Identifier PLAY_ID = Identifier.fromNamespaceAndPath(SkinMenuClient.MOD_ID, "gui/preview_play");
     private static final Identifier PAUSE_ID = Identifier.fromNamespaceAndPath(SkinMenuClient.MOD_ID, "gui/preview_pause");
     private static final Identifier FLIP_ID = Identifier.fromNamespaceAndPath(SkinMenuClient.MOD_ID, "gui/preview_flip");
+    private static final Identifier USER_ID = Identifier.fromNamespaceAndPath(SkinMenuClient.MOD_ID, "gui/preview_user");
     private static final Identifier ELYTRA_SILHOUETTE_ID = Identifier.fromNamespaceAndPath(SkinMenuClient.MOD_ID, "gui/preview_elytra");
 
     private static final int ELYTRA_ICON_SIZE = 12;
@@ -26,6 +27,7 @@ final class PreviewIcons {
     private static boolean playAvailable;
     private static boolean pauseAvailable;
     private static boolean flipAvailable;
+    private static boolean userAvailable;
 
     private static boolean elytraAvailable;
     private static byte[] cachedElytraBytes;
@@ -39,6 +41,7 @@ final class PreviewIcons {
             playAvailable = registerBundledIcon(PLAY_ID, "preview_play.png");
             pauseAvailable = registerBundledIcon(PAUSE_ID, "preview_pause.png");
             flipAvailable = registerBundledIcon(FLIP_ID, "preview_flip.png");
+            userAvailable = registerBundledIcon(USER_ID, "preview_user.png");
         }
         refreshElytraSilhouette();
     }
@@ -53,6 +56,14 @@ final class PreviewIcons {
 
     static Identifier flipIcon() {
         return flipAvailable ? FLIP_ID : null;
+    }
+
+    static Identifier refreshIcon() {
+        return flipIcon();
+    }
+
+    static Identifier userIcon() {
+        return userAvailable ? USER_ID : null;
     }
 
     static Identifier elytraIcon() {

@@ -22,6 +22,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.channels.UnresolvedAddressException;
 import javax.net.ssl.SSLException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -642,6 +643,23 @@ public final class MinecraftServicesClient {
                     }
                     return response;
                 });
+    }
+
+    public static boolean isOfflineError(Throwable error) {
+        if (error == null) {
+            return false;
+        }
+        Throwable current = unwrapCause(error);
+        if (current instanceof ApiException api && api.isUnauthorized()) {
+            return true;
+        }
+        while (current != null) {
+            if (current instanceof IOException || current instanceof UnresolvedAddressException) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     public static Throwable unwrapCause(Throwable error) {

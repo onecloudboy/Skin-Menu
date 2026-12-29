@@ -209,6 +209,10 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     private int capeSectionHeaderY;
     private int doneX;
     private int doneY;
+    private int doneW;
+    private int accountBoxX;
+    private int accountBoxY;
+    private int accountBoxW;
 
     // Widgets
     private SkinPreviewWidget previewWidget;
@@ -224,7 +228,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     private Button applySkinButton;
     private Button folderButton;
     private Button applyCapeButton;
-    private Button refreshCapeButton;
+    private PreviewIconButton refreshButton;
     private CycleButton<Boolean> capePartButton;
 
     public SkinMenuScreen(Screen lastScreen, Options options) {
@@ -258,7 +262,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         this.applySkinButton = null;
         this.folderButton = null;
         this.applyCapeButton = null;
-        this.refreshCapeButton = null;
+        this.refreshButton = null;
         this.capePartButton = null;
 
         this.savedSkins = SkinMenuClient.library().getEntries();
@@ -351,12 +355,24 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             case PARTS -> initPartsTabControls();
         }
 
-        int doneW = Math.min(200, Math.max(100, this.width / 3));
-        this.doneX = (this.width - doneW) / 2;
+        this.doneW = Math.min(200, Math.max(88, this.width / 3));
+        this.doneX = (this.width - this.doneW) / 2;
         this.doneY = this.height - 26;
         addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, btn -> onClose())
-                .bounds(this.doneX, this.doneY, doneW, BUTTON_HEIGHT)
+                .bounds(this.doneX, this.doneY, this.doneW, BUTTON_HEIGHT)
                 .build());
+
+        this.accountBoxY = this.doneY;
+        this.refreshButton = addRenderableWidget(new PreviewIconButton(
+                this.width - 12 - BUTTON_HEIGHT,
+                this.accountBoxY,
+                BUTTON_HEIGHT,
+                Component.translatable("skinmenu.account.refresh"),
+                () -> loadProfile(true)
+        ));
+        this.refreshButton.setIcon(PreviewIcons.refreshIcon(), 12, 12, COLOR_WHITE);
+        this.refreshButton.setTooltip(Tooltip.create(Component.translatable("skinmenu.account.refresh.tooltip")));
+        updateFooterLayout();
 
         updateButtonStates();
         preloadSavedSkinTextures();
@@ -440,16 +456,9 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     }
 
     private void initCapeTabControls() {
-        int gap = 4;
-        int rowY = this.contentBottom - 20;
-        int applyW = (int) (this.rightW * 0.62f);
-        int refreshW = this.rightW - applyW - gap;
-
+        int rowY = this.contentBottom - BUTTON_HEIGHT;
         this.applyCapeButton = addRenderableWidget(Button.builder(Component.empty(), btn -> applySelectedCape())
-                .bounds(this.rightX, rowY, applyW, 20)
-                .build());
-        this.refreshCapeButton = addRenderableWidget(Button.builder(Component.translatable("skinmenu.cape.refresh"), btn -> loadProfile(true))
-                .bounds(this.rightX + applyW + gap, rowY, refreshW, 20)
+                .bounds(this.rightX, rowY, this.rightW, BUTTON_HEIGHT)
                 .build());
     }
 
@@ -631,7 +640,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                         this.iconHeight,
                         this.iconWidth,
                         this.iconHeight,
-                        this.iconColor
+                        this.active ? this.iconColor : COLOR_MUTED
                 );
             }
         }
@@ -718,9 +727,35 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             this.applyCapeButton.setTooltip(Tooltip.create(Component.translatable("skinmenu.action.sync.tooltip")));
             this.applyCapeButton.active = !this.busy && !this.sessionOffline && !this.profileLoading && this.profileData != null;
         }
-        if (this.refreshCapeButton != null) {
-            this.refreshCapeButton.active = !this.busy && !this.profileLoading;
+        if (this.refreshButton != null) {
+            this.refreshButton.active = !this.busy && !this.profileLoading;
         }
+        updateFooterLayout();
+    }
+
+    private String accountDisplayName() {
+        if (this.sessionOffline) {
+            return Component.translatable("skinmenu.account.offline").getString();
+        }
+        if (this.profileData != null && !this.profileData.name().isBlank()) {
+            return this.profileData.name();
+        }
+        return SkinMenuClient.services().currentUsername();
+    }
+
+    private void updateFooterLayout() {
+        if (this.refreshButton == null) {
+            return;
+        }
+        String label = accountDisplayName();
+        int desiredW = 20 + this.font.width(label) + 4;
+        int rightEdge = Math.min(this.width - 12, this.rightX + this.rightW);
+        int refreshX = rightEdge - BUTTON_HEIGHT;
+        int leftLimit = this.doneX + this.doneW + 8;
+        int maxBoxW = Math.max(48, Math.min(130, refreshX - BUTTON_GAP - leftLimit));
+        this.accountBoxW = Mth.clamp(desiredW, 48, maxBoxW);
+        this.accountBoxX = refreshX - BUTTON_GAP - this.accountBoxW;
+        this.refreshButton.setPosition(refreshX, this.accountBoxY);
     }
 
     private String getDisplayedModelVariant(SkinOption selectedOption) {
@@ -810,11 +845,17 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 if (error != null) {
                     Throwable cause = MinecraftServicesClient.unwrapCause(error);
                     SkinMenuClient.LOGGER.warn("Failed to load Minecraft profile: {}", friendlyError(cause), cause);
-                    if (cause instanceof ApiException api && api.isUnauthorized()) {
+                    boolean offline = MinecraftServicesClient.isOfflineError(cause);
+                    if (offline) {
                         this.sessionOffline = true;
                     }
                     if (!this.closed) {
-                        setStatus(Component.literal(friendlyError(cause)), COLOR_ERROR);
+                        setStatus(
+                                offline
+                                        ? Component.translatable("skinmenu.status.offline")
+                                        : Component.literal(friendlyError(cause)),
+                                offline ? COLOR_WARNING : COLOR_ERROR
+                        );
                         updateButtonStates();
                     }
                     return;
@@ -1874,6 +1915,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                     this.optionsInnerX, this.capeSectionHeaderY, COLOR_LABEL, false);
         }
 
+        renderAccountBox(graphics, mouseX, mouseY);
         super.extractRenderState(graphics, mouseX, mouseY, partialTick);
 
         if (!this.previewOverlayButtons.isEmpty()) {
@@ -1884,6 +1926,46 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         }
 
         renderFooterStatus(graphics, mouseX, mouseY);
+    }
+
+    private void renderAccountBox(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
+        if (this.accountBoxW <= 0) {
+            return;
+        }
+        int x = this.accountBoxX;
+        int y = this.accountBoxY;
+        int w = this.accountBoxW;
+        int h = BUTTON_HEIGHT;
+
+        // Borderless translucent fill aligned to the inner height of vanilla buttons.
+        graphics.fill(x, y + 1, x + w, y + h - 1, COLOR_PANEL_BG);
+
+        Identifier userIcon = PreviewIcons.userIcon();
+        int iconSize = 12;
+        int iconX = x + 4;
+        int iconY = y + (h - iconSize) / 2;
+        int tint = this.sessionOffline ? COLOR_WARNING : COLOR_LABEL;
+        if (userIcon != null) {
+            graphics.blit(RenderPipelines.GUI_TEXTURED, userIcon, iconX, iconY, 0.0f, 0.0f, iconSize, iconSize, iconSize, iconSize, tint);
+        }
+
+        String fullName = accountDisplayName();
+        int textX = iconX + iconSize + 4;
+        int maxTextW = Math.max(8, w - (textX - x) - 4);
+        String displayName = fullName;
+        boolean truncated = false;
+        if (this.font.width(fullName) > maxTextW) {
+            String ellipsis = "...";
+            int ellipsisW = this.font.width(ellipsis);
+            displayName = this.font.plainSubstrByWidth(fullName, Math.max(0, maxTextW - ellipsisW)) + ellipsis;
+            truncated = true;
+        }
+        int textY = y + (h - this.font.lineHeight) / 2;
+        graphics.text(this.font, displayName, textX, textY, tint, true);
+
+        if (truncated && isInsideRect(mouseX, mouseY, x, y, w, h)) {
+            graphics.setTooltipForNextFrame(this.font, Component.literal(fullName), mouseX, mouseY);
+        }
     }
 
     private void renderFooterStatus(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {

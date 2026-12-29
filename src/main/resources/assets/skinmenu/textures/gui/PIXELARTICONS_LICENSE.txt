@@ -3,6 +3,7 @@ halfmage/pixelarticons (https://github.com/halfmage/pixelarticons):
 - preview_play.png (from svg/play.svg)
 - preview_pause.png (from svg/pause.svg)
 - preview_flip.png (from svg/refresh.svg)
+- preview_user.png (from svg/user.svg)
 
 Original license:
 
