@@ -130,6 +130,7 @@ public final class SkinLibrary {
     }
 
     private void backfillMissingHashes(List<SkinEntry> pending) {
+        boolean updated = false;
         for (SkinEntry item : pending) {
             Path file = resolveSafe(item.fileName());
             if (file == null || !Files.isRegularFile(file)) {
@@ -150,10 +151,15 @@ public final class SkinLibrary {
                                 current.id(), current.name(), current.fileName(), current.variant(),
                                 current.addedAt(), computed, current.sourceUrl()
                         ));
-                        JsonFileUtils.writeAtomic(this.configDir, this.indexFile, this.entries, LIST_TYPE);
+                        updated = true;
                         break;
                     }
                 }
+            }
+        }
+        if (updated) {
+            synchronized (this) {
+                JsonFileUtils.writeAtomic(this.configDir, this.indexFile, this.entries, LIST_TYPE);
             }
         }
     }

@@ -12,6 +12,7 @@ import java.util.List;
 final class DeleteSkinConfirmScreen extends OverlayScreen {
     private final Component message;
     private final Runnable onConfirm;
+    private List<FormattedCharSequence> wrappedLines = List.of();
 
     private int cardX;
     private int cardY;
@@ -36,7 +37,8 @@ final class DeleteSkinConfirmScreen extends OverlayScreen {
         this.cardW = Math.min(maxCardW, Math.max(Math.min(180, maxCardW), desiredW));
         this.innerW = this.cardW - PAD * 2;
 
-        int lineCount = Math.max(1, this.font.split(this.message, this.innerW).size());
+        this.wrappedLines = this.font.split(this.message, this.innerW);
+        int lineCount = Math.max(1, this.wrappedLines.size());
         int msgH = lineCount * this.font.lineHeight;
         this.cardH = PAD + msgH + 10 + BUTTON_H + PAD;
         this.cardX = (this.width - this.cardW) / 2;
@@ -73,9 +75,8 @@ final class DeleteSkinConfirmScreen extends OverlayScreen {
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         drawCard(graphics, this.cardX, this.cardY, this.cardW, this.cardH);
         int centerX = this.cardX + this.cardW / 2;
-        List<FormattedCharSequence> lines = this.font.split(this.message, this.innerW);
         int y = this.messageY;
-        for (FormattedCharSequence line : lines) {
+        for (FormattedCharSequence line : this.wrappedLines) {
             graphics.centeredText(this.font, line, centerX, y, COLOR_WHITE);
             y += this.font.lineHeight;
         }

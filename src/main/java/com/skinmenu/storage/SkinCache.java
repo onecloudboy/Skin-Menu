@@ -22,7 +22,9 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 public final class SkinCache {
     public record RecordResult(CachedSkinEntry entry, boolean listChanged) {
@@ -30,6 +32,7 @@ public final class SkinCache {
 
     private static final Type LIST_TYPE = new TypeToken<List<CachedSkinEntry>>() {}.getType();
     private static final String ALLOWED_TEXTURE_HOST = "textures.minecraft.net";
+    private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
     private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.ENGLISH);
     private static final DateTimeFormatter DATE_TIME_FORMAT = DateTimeFormatter.ofPattern("MMM d, yyyy HH:mm", Locale.ENGLISH);
     private static final long MIN_TOUCH_SAVE_INTERVAL_MS = 60_000L;
@@ -37,16 +40,26 @@ public final class SkinCache {
     private final Path configDir;
     private final Path cacheFile;
     private final List<CachedSkinEntry> entries = new ArrayList<>();
-    private final ExecutorService diskExecutor = Executors.newSingleThreadExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "skinmenu-cache");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private final ExecutorService diskExecutor;
     private boolean loaded;
 
     public SkinCache(Path configDir) {
         this.configDir = configDir;
         this.cacheFile = configDir.resolve("cache.json");
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                1,
+                1,
+                30L,
+                TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                runnable -> {
+                    Thread thread = new Thread(runnable, "skinmenu-cache");
+                    thread.setDaemon(true);
+                    return thread;
+                }
+        );
+        pool.allowCoreThreadTimeOut(true);
+        this.diskExecutor = pool;
     }
 
     public synchronized List<CachedSkinEntry> getEntries() {
@@ -347,12 +360,15 @@ public final class SkinCache {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] hash = digest.digest(normalizedUrl.getBytes(StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder(18);
-            hex.append("c_");
+            char[] chars = new char[18];
+            chars[0] = 'c';
+            chars[1] = '_';
             for (int i = 0; i < 8; i++) {
-                hex.append(String.format("%02x", hash[i]));
+                int value = hash[i] & 0xFF;
+                chars[2 + i * 2] = HEX_DIGITS[value >>> 4];
+                chars[3 + i * 2] = HEX_DIGITS[value & 0x0F];
             }
-            return hex.toString();
+            return new String(chars);
         } catch (NoSuchAlgorithmException e) {
             return "c_" + Integer.toHexString(normalizedUrl.hashCode());
         }

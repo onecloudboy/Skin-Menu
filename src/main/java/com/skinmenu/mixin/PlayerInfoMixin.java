@@ -21,8 +21,8 @@ public abstract class PlayerInfoMixin {
 
     @Inject(method = "getSkin", at = @At("RETURN"), cancellable = true)
     private void skinmenu$overrideLocalSkin(CallbackInfoReturnable<PlayerSkin> cir) {
-        LocalSkinManager manager = SkinMenuClient.skinManager();
-        if (!manager.hasOverride()) {
+        LocalSkinManager manager = SkinMenuClient.skinManagerIfInitialized();
+        if (manager == null || !manager.hasOverride()) {
             return;
         }
         Minecraft minecraft = Minecraft.getInstance();

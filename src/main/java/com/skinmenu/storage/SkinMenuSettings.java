@@ -8,8 +8,8 @@ public final class SkinMenuSettings {
 
     private final Path configDir;
     private final Path settingsFile;
-    private boolean loaded;
-    private boolean elytraOnlyCape;
+    private volatile boolean loaded;
+    private volatile boolean elytraOnlyCape;
     private Boolean savedCapePartBeforeAuto;
 
     public SkinMenuSettings(Path configDir) {
@@ -17,15 +17,19 @@ public final class SkinMenuSettings {
         this.settingsFile = configDir.resolve("settings.json");
     }
 
-    public synchronized boolean elytraOnlyCape() {
-        if (!this.loaded) {
-            load();
+    public boolean elytraOnlyCape() {
+        if (this.loaded) {
+            return this.elytraOnlyCape;
         }
-        return this.elytraOnlyCape;
+        synchronized (this) {
+            if (!this.loaded) {
+                load();
+            }
+            return this.elytraOnlyCape;
+        }
     }
 
     public synchronized void load() {
-        this.loaded = true;
         Data parsed = JsonFileUtils.read(this.settingsFile, Data.class);
         if (parsed != null) {
             this.elytraOnlyCape = parsed.elytraOnlyCape();
@@ -34,6 +38,7 @@ public final class SkinMenuSettings {
             this.elytraOnlyCape = false;
             this.savedCapePartBeforeAuto = null;
         }
+        this.loaded = true;
     }
 
     public synchronized void enableElytraOnlyCape(boolean currentCapePart) {

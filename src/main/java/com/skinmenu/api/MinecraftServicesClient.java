@@ -32,7 +32,9 @@ import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
@@ -56,33 +58,91 @@ public final class MinecraftServicesClient {
     private static final int MAX_REDIRECTS = 3;
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(20);
+    private static final long IDLE_THREAD_TIMEOUT_SECONDS = 30L;
 
-    private final ExecutorService executor;
-    private final ExecutorService dnsExecutor;
-    private final HttpClient httpClient;
-    private final HttpClient importHttpClient;
+    private volatile ExecutorService executor;
+    private volatile ExecutorService dnsExecutor;
+    private volatile HttpClient httpClient;
+    private volatile HttpClient importHttpClient;
 
     public MinecraftServicesClient() {
-        this.executor = Executors.newFixedThreadPool(2, runnable -> {
-            Thread thread = new Thread(runnable, "skinmenu-io");
-            thread.setDaemon(true);
-            return thread;
-        });
-        this.dnsExecutor = Executors.newFixedThreadPool(2, runnable -> {
-            Thread thread = new Thread(runnable, "skinmenu-dns");
-            thread.setDaemon(true);
-            return thread;
-        });
-        // Keep HttpClient on its own internal executor so response tasks never starve behind caller tasks.
-        this.httpClient = HttpClient.newBuilder()
-                .connectTimeout(CONNECT_TIMEOUT)
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .build();
-        // Manually validate every redirect hop for user-supplied links before connecting.
-        this.importHttpClient = HttpClient.newBuilder()
-                .connectTimeout(CONNECT_TIMEOUT)
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .build();
+    }
+
+    private ExecutorService ioExecutor() {
+        ExecutorService current = this.executor;
+        if (current != null) {
+            return current;
+        }
+        synchronized (this) {
+            if (this.executor == null) {
+                this.executor = createTimedPool(2, "skinmenu-io");
+            }
+            return this.executor;
+        }
+    }
+
+    private ExecutorService dnsExecutor() {
+        ExecutorService current = this.dnsExecutor;
+        if (current != null) {
+            return current;
+        }
+        synchronized (this) {
+            if (this.dnsExecutor == null) {
+                this.dnsExecutor = createTimedPool(2, "skinmenu-dns");
+            }
+            return this.dnsExecutor;
+        }
+    }
+
+    private HttpClient httpClient() {
+        HttpClient current = this.httpClient;
+        if (current != null) {
+            return current;
+        }
+        synchronized (this) {
+            if (this.httpClient == null) {
+                // Keep HttpClient on its own internal executor so response tasks never starve behind caller tasks.
+                this.httpClient = HttpClient.newBuilder()
+                        .connectTimeout(CONNECT_TIMEOUT)
+                        .followRedirects(HttpClient.Redirect.NORMAL)
+                        .build();
+            }
+            return this.httpClient;
+        }
+    }
+
+    private HttpClient importHttpClient() {
+        HttpClient current = this.importHttpClient;
+        if (current != null) {
+            return current;
+        }
+        synchronized (this) {
+            if (this.importHttpClient == null) {
+                // Manually validate every redirect hop for user-supplied links before connecting.
+                this.importHttpClient = HttpClient.newBuilder()
+                        .connectTimeout(CONNECT_TIMEOUT)
+                        .followRedirects(HttpClient.Redirect.NEVER)
+                        .build();
+            }
+            return this.importHttpClient;
+        }
+    }
+
+    private static ExecutorService createTimedPool(int maxThreads, String threadName) {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                maxThreads,
+                maxThreads,
+                IDLE_THREAD_TIMEOUT_SECONDS,
+                TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                runnable -> {
+                    Thread thread = new Thread(runnable, threadName);
+                    thread.setDaemon(true);
+                    return thread;
+                }
+        );
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
     }
 
     public boolean hasValidToken() {
@@ -144,7 +204,7 @@ public final class MinecraftServicesClient {
                     .header("Content-Type", "multipart/form-data; boundary=" + boundary)
                     .POST(HttpRequest.BodyPublishers.ofByteArray(body))
                     .build();
-        }, this.executor).thenCompose(this::sendStringAsync).thenAccept(response -> {
+        }, ioExecutor()).thenCompose(this::sendStringAsync).thenAccept(response -> {
             ensureSuccess(response.statusCode(), response.body());
         }));
     }
@@ -249,7 +309,7 @@ public final class MinecraftServicesClient {
             boolean upgradedFromHttp = trimmed.regionMatches(true, 0, "http://", 0, 7);
             URI safeUri = normalizeAndValidateImportUri(trimmed);
             return new ImportTarget(safeUri, upgradedFromHttp);
-        }, this.dnsExecutor).thenCompose(target -> downloadWithValidatedRedirects(
+        }, dnsExecutor()).thenCompose(target -> downloadWithValidatedRedirects(
                 target.uri(), MAX_IMPORT_SKIN_BYTES, target.upgradedFromHttp(), MAX_REDIRECTS
         ).thenApply(result -> {
             String normalizedMojangUrl = SkinCache.normalizeTextureUrl(result.finalUri().toString());
@@ -274,7 +334,7 @@ public final class MinecraftServicesClient {
                 .timeout(REQUEST_TIMEOUT)
                 .GET()
                 .build();
-        return this.importHttpClient.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream())
+        return importHttpClient().sendAsync(request, HttpResponse.BodyHandlers.ofInputStream())
                 .handle((response, error) -> {
                     if (error != null) {
                         Throwable cause = unwrapCause(error);
@@ -312,14 +372,14 @@ public final class MinecraftServicesClient {
                                     new ApiException("Invalid redirect target while loading skin.", e)
                             );
                         }
-                        return CompletableFuture.supplyAsync(() -> validatePublicHttpsUri(nextUri.toString()), this.dnsExecutor)
+                        return CompletableFuture.supplyAsync(() -> validatePublicHttpsUri(nextUri.toString()), dnsExecutor())
                                 .thenCompose(validated -> downloadWithValidatedRedirects(validated, maxBytes, false, redirectsLeft - 1));
                     }
                     return CompletableFuture.supplyAsync(() -> new DownloadedBytes(
                             safeUri,
                             readStreamBytes(response, safeUri, maxBytes, true)
-                    ), this.executor);
-                }, this.executor);
+                    ), ioExecutor());
+                }, ioExecutor());
     }
 
     private CompletableFuture<byte[]> downloadBytesAsync(URI safeUri, int maxBytes) {
@@ -327,7 +387,7 @@ public final class MinecraftServicesClient {
                 .timeout(REQUEST_TIMEOUT)
                 .GET()
                 .build();
-        return this.httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream())
+        return httpClient().sendAsync(request, HttpResponse.BodyHandlers.ofInputStream())
                 .handle((response, error) -> {
                     if (error != null) {
                         Throwable cause = unwrapCause(error);
@@ -336,7 +396,7 @@ public final class MinecraftServicesClient {
                     }
                     return response;
                 })
-                .thenApplyAsync(response -> readStreamBytes(response, safeUri, maxBytes, false), this.executor);
+                .thenApplyAsync(response -> readStreamBytes(response, safeUri, maxBytes, false), ioExecutor());
     }
 
     private static byte[] readStreamBytes(HttpResponse<InputStream> response, URI safeUri, int maxBytes, boolean requirePngEarly) {
@@ -570,7 +630,7 @@ public final class MinecraftServicesClient {
     }
 
     private CompletableFuture<HttpResponse<String>> sendStringAsync(HttpRequest request) {
-        return this.httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+        return httpClient().sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
                 .handle((response, error) -> {
                     if (error != null) {
                         Throwable cause = unwrapCause(error);

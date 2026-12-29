@@ -32,6 +32,9 @@ final class ImportSkinScreen extends OverlayScreen {
     private boolean closed;
     private String draftValue = "";
     private Component statusMessage = Component.empty();
+    private Component cachedStatusMessage;
+    private int cachedStatusWidth = -1;
+    private List<FormattedCharSequence> statusLines = List.of();
     private int statusColor = COLOR_LABEL;
 
     private EditBox inputBox;
@@ -257,12 +260,24 @@ final class ImportSkinScreen extends OverlayScreen {
         super.removed();
     }
 
+    private List<FormattedCharSequence> getStatusLines() {
+        if (!this.statusMessage.equals(this.cachedStatusMessage) || this.innerW != this.cachedStatusWidth) {
+            this.cachedStatusMessage = this.statusMessage;
+            this.cachedStatusWidth = this.innerW;
+            this.statusLines = this.statusMessage.getString().isEmpty()
+                    ? List.of()
+                    : this.font.split(this.statusMessage, this.innerW);
+        }
+        return this.statusLines;
+    }
+
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         boolean showStatus = this.mode != Mode.CHOOSER && !this.statusMessage.getString().isEmpty();
+        List<FormattedCharSequence> lines = showStatus ? getStatusLines() : List.of();
         int extraStatusH = 0;
         if (showStatus) {
-            int lineCount = Math.max(1, this.font.split(this.statusMessage, this.innerW).size());
+            int lineCount = Math.max(1, lines.size());
             extraStatusH = 6 + lineCount * this.font.lineHeight;
         }
         int drawCardH = this.baseCardH + extraStatusH;
@@ -280,7 +295,6 @@ final class ImportSkinScreen extends OverlayScreen {
 
         if (showStatus) {
             int centerX = this.cardX + this.cardW / 2;
-            List<FormattedCharSequence> lines = this.font.split(this.statusMessage, this.innerW);
             int y = this.statusY;
             for (FormattedCharSequence line : lines) {
                 graphics.centeredText(this.font, line, centerX, y, this.statusColor);

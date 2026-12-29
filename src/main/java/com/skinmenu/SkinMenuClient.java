@@ -32,17 +32,19 @@ public final class SkinMenuClient implements ClientModInitializer {
     public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
     private static final AtomicBoolean CAPTURE_IN_FLIGHT = new AtomicBoolean(false);
+    private static final AtomicLong LAST_CAPTURE_ATTEMPT_NANOS = new AtomicLong(0L);
+    private static final long LOGIN_CAPTURE_COOLDOWN_NANOS = 30_000_000_000L;
     private static final Object STATE_LOCK = new Object();
     private static final AtomicLong STATE_REVISION = new AtomicLong(0);
 
     private static volatile ProfileData lastProfile;
     private static volatile String activeAccountSkinUrl;
 
-    private static MinecraftServicesClient servicesClient;
-    private static SkinLibrary skinLibrary;
-    private static SkinCache skinCache;
-    private static SkinMenuSettings settings;
-    private static LocalSkinManager localSkinManager;
+    private static volatile MinecraftServicesClient servicesClient;
+    private static volatile SkinLibrary skinLibrary;
+    private static volatile SkinCache skinCache;
+    private static volatile SkinMenuSettings settings;
+    private static volatile LocalSkinManager localSkinManager;
 
     @Override
     public void onInitializeClient() {
@@ -94,7 +96,15 @@ public final class SkinMenuClient implements ClientModInitializer {
     }
 
     public static LocalSkinManager skinManager() {
+        LocalSkinManager manager = localSkinManager;
+        if (manager != null) {
+            return manager;
+        }
         ensureInitialized();
+        return localSkinManager;
+    }
+
+    public static LocalSkinManager skinManagerIfInitialized() {
         return localSkinManager;
     }
 
@@ -121,7 +131,8 @@ public final class SkinMenuClient implements ClientModInitializer {
     }
 
     public static void syncElytraCape(LocalPlayer player) {
-        if (player == null || !settings().elytraOnlyCape()) {
+        SkinMenuSettings currentSettings = settings;
+        if (player == null || currentSettings == null || !currentSettings.elytraOnlyCape()) {
             return;
         }
         Minecraft minecraft = Minecraft.getInstance();
@@ -197,29 +208,40 @@ public final class SkinMenuClient implements ClientModInitializer {
      * Never downloads PNG bytes, and only falls back to SkinManager when offline or /minecraft/profile fails.
      */
     public static void captureCurrentSkinAsync() {
+        long now = System.nanoTime();
+        long previous = LAST_CAPTURE_ATTEMPT_NANOS.get();
+        if (previous != 0L && (now - previous) < LOGIN_CAPTURE_COOLDOWN_NANOS) {
+            return;
+        }
         if (!CAPTURE_IN_FLIGHT.compareAndSet(false, true)) {
             return;
         }
+        LAST_CAPTURE_ATTEMPT_NANOS.set(now);
         long revision = STATE_REVISION.get();
-        MinecraftServicesClient services = services();
-        if (services.hasValidToken()) {
-            services.fetchProfile().whenComplete((profile, error) -> {
-                if (error == null && profile != null) {
-                    applyFetchedProfile(revision, profile).whenComplete((unused, cacheError) -> {
-                        if (cacheError != null) {
-                            LOGGER.debug("Background skin cache update failed", cacheError);
+        try {
+            MinecraftServicesClient services = services();
+            if (services.hasValidToken()) {
+                services.fetchProfile().whenComplete((profile, error) -> {
+                    if (error == null && profile != null) {
+                        applyFetchedProfile(revision, profile).whenComplete((unused, cacheError) -> {
+                            if (cacheError != null) {
+                                LOGGER.debug("Background skin cache update failed", cacheError);
+                            }
+                            CAPTURE_IN_FLIGHT.set(false);
+                        });
+                    } else {
+                        if (error != null) {
+                            LOGGER.debug("Profile capture failed, falling back to SkinManager", error);
                         }
-                        CAPTURE_IN_FLIGHT.set(false);
-                    });
-                } else {
-                    if (error != null) {
-                        LOGGER.debug("Profile capture failed, falling back to SkinManager", error);
+                        captureFromSkinManager(revision);
                     }
-                    captureFromSkinManager(revision);
-                }
-            });
-        } else {
-            captureFromSkinManager(revision);
+                });
+            } else {
+                captureFromSkinManager(revision);
+            }
+        } catch (Throwable t) {
+            LOGGER.debug("Background skin capture failed to start", t);
+            CAPTURE_IN_FLIGHT.set(false);
         }
     }
 
@@ -241,36 +263,52 @@ public final class SkinMenuClient implements ClientModInitializer {
                 CAPTURE_IN_FLIGHT.set(false);
                 return;
             }
-            minecraft.execute(() -> {
-                if (minecraft.getSkinManager() == null || STATE_REVISION.get() != expectedRevision || activeAccountSkinUrl != null) {
-                    CAPTURE_IN_FLIGHT.set(false);
-                    return;
-                }
-                minecraft.getSkinManager().get(profile).whenComplete((optSkin, error) -> {
-                    if (error == null && optSkin != null && optSkin.isPresent()
-                            && STATE_REVISION.get() == expectedRevision && activeAccountSkinUrl == null) {
-                        PlayerSkin skin = optSkin.get();
-                        if (skin.body() instanceof ClientAsset.DownloadedTexture downloaded) {
-                            String normalized = SkinCache.normalizeTextureUrl(downloaded.url());
-                            if (normalized != null) {
-                                boolean accepted;
-                                synchronized (STATE_LOCK) {
-                                    accepted = STATE_REVISION.get() == expectedRevision && activeAccountSkinUrl == null;
-                                    if (accepted) {
-                                        activeAccountSkinUrl = normalized;
+            try {
+                minecraft.execute(() -> {
+                    try {
+                        if (minecraft.getSkinManager() == null || STATE_REVISION.get() != expectedRevision || activeAccountSkinUrl != null) {
+                            CAPTURE_IN_FLIGHT.set(false);
+                            return;
+                        }
+                        minecraft.getSkinManager().get(profile).whenComplete((optSkin, error) -> {
+                            try {
+                                if (error == null && optSkin != null && optSkin.isPresent()
+                                        && STATE_REVISION.get() == expectedRevision && activeAccountSkinUrl == null) {
+                                    PlayerSkin skin = optSkin.get();
+                                    if (skin.body() instanceof ClientAsset.DownloadedTexture downloaded) {
+                                        String normalized = SkinCache.normalizeTextureUrl(downloaded.url());
+                                        if (normalized != null) {
+                                            boolean accepted;
+                                            synchronized (STATE_LOCK) {
+                                                accepted = STATE_REVISION.get() == expectedRevision && activeAccountSkinUrl == null;
+                                                if (accepted) {
+                                                    activeAccountSkinUrl = normalized;
+                                                }
+                                            }
+                                            if (accepted) {
+                                                String variant = skin.model() == PlayerModelType.SLIM ? "slim" : "classic";
+                                                cache().recordAsync(normalized, variant, library(), services())
+                                                        .whenComplete((unused, cacheError) -> CAPTURE_IN_FLIGHT.set(false));
+                                                return;
+                                            }
+                                        }
                                     }
                                 }
-                                if (accepted) {
-                                    String variant = skin.model() == PlayerModelType.SLIM ? "slim" : "classic";
-                                    cache().recordAsync(normalized, variant, library(), services()).whenComplete((unused, cacheError) -> CAPTURE_IN_FLIGHT.set(false));
-                                    return;
-                                }
+                                CAPTURE_IN_FLIGHT.set(false);
+                            } catch (Throwable t) {
+                                LOGGER.debug("Failed processing SkinManager capture result", t);
+                                CAPTURE_IN_FLIGHT.set(false);
                             }
-                        }
+                        });
+                    } catch (Throwable t) {
+                        LOGGER.debug("Failed querying SkinManager for capture", t);
+                        CAPTURE_IN_FLIGHT.set(false);
                     }
-                    CAPTURE_IN_FLIGHT.set(false);
                 });
-            });
+            } catch (Throwable t) {
+                LOGGER.debug("Failed scheduling SkinManager capture on render thread", t);
+                CAPTURE_IN_FLIGHT.set(false);
+            }
         }).exceptionally(t -> {
             CAPTURE_IN_FLIGHT.set(false);
             return null;

@@ -10,6 +10,7 @@ public final class SkinImageUtils {
     private static final byte[] PNG_SIGNATURE = new byte[]{
             (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A
     };
+    private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
 
     private SkinImageUtils() {
     }
@@ -128,11 +129,13 @@ public final class SkinImageUtils {
                 }
             }
             byte[] hash = digest.digest();
-            StringBuilder hex = new StringBuilder(hash.length * 2);
-            for (byte b : hash) {
-                hex.append(String.format("%02x", b));
+            char[] hex = new char[hash.length * 2];
+            for (int i = 0; i < hash.length; i++) {
+                int value = hash[i] & 0xFF;
+                hex[i * 2] = HEX_DIGITS[value >>> 4];
+                hex[i * 2 + 1] = HEX_DIGITS[value & 0x0F];
             }
-            return hex.toString();
+            return new String(hex);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 unavailable", e);
         }

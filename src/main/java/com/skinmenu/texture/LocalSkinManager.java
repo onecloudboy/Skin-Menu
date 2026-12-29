@@ -29,9 +29,22 @@ public final class LocalSkinManager {
     private volatile PlayerModelType overrideModel;
     private volatile Identifier activeBodyTextureId;
 
+    private record CachedOverride(PlayerSkin base, PlayerSkin result) {
+    }
+
     private volatile boolean hasCapeOverride;
     private volatile ClientAsset.Texture overrideCape;
     private volatile Identifier activeCapeTextureId;
+    private volatile CachedOverride lastOverride;
+
+    public static NativeImage decodeSkinImage(byte[] pngBytes) throws IOException {
+        NativeImage raw = NativeImage.read(pngBytes);
+        return SkinImageUtils.processSkinImage(raw);
+    }
+
+    public static NativeImage decodeCapeImage(byte[] pngBytes) throws IOException {
+        return NativeImage.read(pngBytes);
+    }
 
     public synchronized Identifier getOrRegisterSkinTexture(String cacheKey, byte[] pngBytes) throws IOException {
         Identifier existing = this.registeredTextures.get(cacheKey);
@@ -39,9 +52,7 @@ public final class LocalSkinManager {
             this.pendingReleases.remove(existing);
             return existing;
         }
-        NativeImage raw = NativeImage.read(pngBytes);
-        NativeImage processed = SkinImageUtils.processSkinImage(raw);
-        return registerImage(cacheKey, "skin", processed);
+        return registerImage(cacheKey, "skin", decodeSkinImage(pngBytes));
     }
 
     public synchronized Identifier getOrRegisterCapeTexture(String cacheKey, byte[] pngBytes) throws IOException {
@@ -50,8 +61,17 @@ public final class LocalSkinManager {
             this.pendingReleases.remove(existing);
             return existing;
         }
-        NativeImage image = NativeImage.read(pngBytes);
-        return registerImage(cacheKey, "cape", image);
+        return registerImage(cacheKey, "cape", decodeCapeImage(pngBytes));
+    }
+
+    public synchronized Identifier getOrRegisterDecodedTexture(String cacheKey, String kind, NativeImage image) {
+        Identifier existing = this.registeredTextures.get(cacheKey);
+        if (existing != null) {
+            this.pendingReleases.remove(existing);
+            image.close();
+            return existing;
+        }
+        return registerImage(cacheKey, kind, image);
     }
 
     public synchronized Identifier getCachedTexture(String cacheKey) {
@@ -98,6 +118,7 @@ public final class LocalSkinManager {
         this.overrideModel = model != null ? model : PlayerModelType.WIDE;
         this.activeBodyTextureId = dynamicIdOrNull;
         this.hasBodyOverride = true;
+        this.lastOverride = null;
         flushPendingRelease(previous);
     }
 
@@ -106,6 +127,7 @@ public final class LocalSkinManager {
         this.overrideCape = capeOrNull;
         this.activeCapeTextureId = dynamicIdOrNull;
         this.hasCapeOverride = true;
+        this.lastOverride = null;
         flushPendingRelease(previous);
     }
 
@@ -131,11 +153,17 @@ public final class LocalSkinManager {
         if (!hasOverride() || base == null) {
             return base;
         }
+        CachedOverride cached = this.lastOverride;
+        if (cached != null && cached.base() == base) {
+            return cached.result();
+        }
         ClientAsset.Texture body = this.hasBodyOverride ? this.overrideBody : base.body();
         PlayerModelType model = this.hasBodyOverride ? this.overrideModel : base.model();
         ClientAsset.Texture cape = this.hasCapeOverride ? this.overrideCape : base.cape();
         ClientAsset.Texture elytra = this.hasCapeOverride ? null : base.elytra();
-        return PlayerSkin.insecure(body, cape, elytra, model);
+        PlayerSkin result = PlayerSkin.insecure(body, cape, elytra, model);
+        this.lastOverride = new CachedOverride(base, result);
+        return result;
     }
 
     private static String sanitizeKey(String raw) {
