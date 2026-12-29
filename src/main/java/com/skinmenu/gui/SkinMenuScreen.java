@@ -128,8 +128,11 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     private static final int PREVIEW_ICON_BUTTON_SIZE = 18;
     private static final int PREVIEW_ICON_BUTTON_GAP = 2;
     private static final int PREVIEW_ICON_BUTTON_PAD = 4;
+    private static final int FOOTER_HEIGHT = 33;
     private static final int MAX_TEXTURE_UPLOADS_PER_FRAME = 2;
     private static final int MAX_SKIN_NAME_LENGTH = 48;
+    private static final long STATUS_TRANSIENT_NANOS = 3_500_000_000L;
+    private static final long STATUS_FADE_NANOS = 400_000_000L;
 
     private final AtomicBoolean fileDialogOpen = new AtomicBoolean(false);
     private final Map<String, Identifier> skinTextureIds = new HashMap<>();
@@ -182,6 +185,8 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
 
     private Component statusMessage = Component.empty();
     private int statusColor = COLOR_LABEL;
+    private long statusSetAtNanos;
+    private long statusDurationNanos;
 
     private final SkinPreviewWidget.State previewState = new SkinPreviewWidget.State();
 
@@ -202,6 +207,8 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     private int partsHeaderY;
     private int optionsDividerY;
     private int capeSectionHeaderY;
+    private int doneX;
+    private int doneY;
 
     // Widgets
     private SkinPreviewWidget previewWidget;
@@ -344,9 +351,11 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             case PARTS -> initPartsTabControls();
         }
 
-        int doneW = Math.min(160, Math.max(120, this.width / 3));
+        int doneW = Math.min(200, Math.max(100, this.width / 3));
+        this.doneX = (this.width - doneW) / 2;
+        this.doneY = this.height - 26;
         addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, btn -> onClose())
-                .bounds((this.width - doneW) / 2, this.height - 25, doneW, 20)
+                .bounds(this.doneX, this.doneY, doneW, BUTTON_HEIGHT)
                 .build());
 
         updateButtonStates();
@@ -374,7 +383,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         int outerW = Math.min(this.width - 24, 540);
         this.leftX = (this.width - outerW) / 2;
         this.contentTop = 36;
-        this.contentBottom = this.height - 48;
+        this.contentBottom = this.height - 40;
         this.previewW = Math.max(112, Math.min(168, (int) (outerW * 0.34f)));
         int colGap = 10;
         this.rightX = this.leftX + this.previewW + colGap;
@@ -646,6 +655,9 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 this.previewWidget.faceFront();
             }
         }
+        if (this.statusColor == COLOR_ERROR) {
+            clearStatus();
+        }
         rebuildWidgets();
     }
 
@@ -692,6 +704,9 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             this.applySkinButton.setMessage(Component.translatable(
                     this.sessionOffline ? "skinmenu.skin.apply.offline" : "skinmenu.skin.apply"
             ));
+            this.applySkinButton.setTooltip(this.sessionOffline
+                    ? null
+                    : Tooltip.create(Component.translatable("skinmenu.action.sync.tooltip")));
             this.applySkinButton.active = selectedOption != null && !this.busy;
         }
 
@@ -700,6 +715,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             this.applyCapeButton.setMessage(Component.translatable(
                     hideSelected ? "skinmenu.cape.hide" : "skinmenu.cape.apply"
             ));
+            this.applyCapeButton.setTooltip(Tooltip.create(Component.translatable("skinmenu.action.sync.tooltip")));
             this.applyCapeButton.active = !this.busy && !this.sessionOffline && !this.profileLoading && this.profileData != null;
         }
         if (this.refreshCapeButton != null) {
@@ -829,11 +845,9 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                     rebuildSkinOptions();
                     preloadRemoteTextures(data);
                     if (userTriggered) {
-                        String name = data.name().isBlank() ? services.currentUsername() : data.name();
-                        setStatus(Component.literal("Synced profile for " + name + "."), COLOR_SUCCESS);
-                    } else if (!this.busy) {
-                        String name = data.name().isBlank() ? services.currentUsername() : data.name();
-                        setStatus(Component.literal("Signed in as " + name), COLOR_LABEL);
+                        setTransientStatus(Component.translatable("skinmenu.status.profile_refreshed"), COLOR_SUCCESS);
+                    } else if (!this.busy && this.statusColor != COLOR_ERROR) {
+                        clearStatus();
                     }
                     updateButtonStates();
                 }
@@ -1235,7 +1249,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         } else {
             updateButtonStates();
         }
-        setStatus(Component.translatable("skinmenu.status.imported", saved.name()), COLOR_SUCCESS);
+        setTransientStatus(Component.translatable("skinmenu.status.imported", saved.name()), COLOR_SUCCESS);
         pruneCacheAndRefresh();
     }
 
@@ -1291,7 +1305,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                     }
                     if (dialogError != null) {
                         SkinMenuClient.LOGGER.warn("Native file dialog unavailable", dialogError);
-                        setStatus(Component.literal("File picker unavailable. Drag and drop a PNG onto this screen."), COLOR_WARNING);
+                        setStatus(Component.translatable("skinmenu.status.file_picker_unavailable"), COLOR_WARNING);
                     } else if (resultPath != null && !resultPath.isBlank()) {
                         importPaths(List.of(Path.of(resultPath)));
                     }
@@ -1333,7 +1347,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 }
                 String lowerName = path.getFileName().toString().toLowerCase(Locale.ROOT);
                 if (!lowerName.endsWith(".png")) {
-                    lastError = "Only PNG skin files are supported.";
+                    lastError = Component.translatable("skinmenu.status.png_only").getString();
                     continue;
                 }
                 try {
@@ -1371,9 +1385,9 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                         updateButtonStates();
                     }
                     if (batch.importedCount() == 1) {
-                        setStatus(Component.translatable("skinmenu.status.imported", batch.lastImported().name()), COLOR_SUCCESS);
+                        setTransientStatus(Component.translatable("skinmenu.status.imported", batch.lastImported().name()), COLOR_SUCCESS);
                     } else {
-                        setStatus(Component.literal("Imported " + batch.importedCount() + " skins."), COLOR_SUCCESS);
+                        setTransientStatus(Component.translatable("skinmenu.status.imported_count", batch.importedCount()), COLOR_SUCCESS);
                     }
                     pruneCacheAndRefresh();
                 } else {
@@ -1444,7 +1458,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             ensureSelectedTextureLoaded();
             clampScrolls();
             updateButtonStates();
-            setStatus(Component.translatable("skinmenu.status.deleted", name), COLOR_LABEL);
+            setTransientStatus(Component.translatable("skinmenu.status.deleted", name), COLOR_SUCCESS);
         }
     }
 
@@ -1510,11 +1524,13 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                                 texId
                         );
                         if (!this.closed) {
-                            setStatus(Component.translatable("skinmenu.status.skin_previewed"), COLOR_WARNING);
+                            setTransientStatus(Component.translatable("skinmenu.status.skin_previewed"), COLOR_WARNING);
                         }
                     } catch (IOException e) {
                         if (!this.closed) {
-                            setStatus(Component.literal(e.getMessage() != null ? e.getMessage() : "Failed to load skin."), COLOR_ERROR);
+                            setStatus(e.getMessage() != null && !e.getMessage().isBlank()
+                                    ? Component.literal(e.getMessage())
+                                    : Component.translatable("skinmenu.status.load_skin_failed"), COLOR_ERROR);
                         }
                     }
                     if (!this.closed) {
@@ -1627,7 +1643,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                     }
 
                     if (!this.closed) {
-                        setStatus(Component.translatable("skinmenu.status.skin_applied"), COLOR_SUCCESS);
+                        setTransientStatus(Component.translatable("skinmenu.status.skin_applied"), COLOR_SUCCESS);
                         updateButtonStates();
                     }
                 });
@@ -1728,7 +1744,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 }
 
                 if (!this.closed) {
-                    setStatus(Component.translatable(hide ? "skinmenu.status.cape_hidden" : "skinmenu.status.cape_applied"), COLOR_SUCCESS);
+                    setTransientStatus(Component.translatable(hide ? "skinmenu.status.cape_hidden" : "skinmenu.status.cape_applied"), COLOR_SUCCESS);
                     updateButtonStates();
                 }
             });
@@ -1839,7 +1855,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         Identifier headerSep = this.minecraft.level == null ? HEADER_SEPARATOR : INWORLD_HEADER_SEPARATOR;
         Identifier footerSep = this.minecraft.level == null ? FOOTER_SEPARATOR : INWORLD_FOOTER_SEPARATOR;
         graphics.blit(RenderPipelines.GUI_TEXTURED, headerSep, 0, 30, 0.0f, 0.0f, this.width, 2, 32, 2);
-        graphics.blit(RenderPipelines.GUI_TEXTURED, footerSep, 0, this.height - 42, 0.0f, 0.0f, this.width, 2, 32, 2);
+        graphics.blit(RenderPipelines.GUI_TEXTURED, footerSep, 0, this.height - FOOTER_HEIGHT, 0.0f, 0.0f, this.width, 2, 32, 2);
 
         graphics.centeredText(this.font, this.title, this.width / 2, 11, COLOR_WHITE);
 
@@ -1867,9 +1883,55 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             }
         }
 
-        if (!this.statusMessage.getString().isEmpty()) {
-            String trimmed = this.font.plainSubstrByWidth(this.statusMessage.getString(), this.width - 24);
-            graphics.centeredText(this.font, trimmed, this.width / 2, this.height - 37, this.statusColor);
+        renderFooterStatus(graphics, mouseX, mouseY);
+    }
+
+    private void renderFooterStatus(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
+        String fullText = this.statusMessage.getString();
+        if (fullText.isEmpty()) {
+            return;
+        }
+        int alpha = 255;
+        if (this.statusDurationNanos > 0L) {
+            long elapsed = System.nanoTime() - this.statusSetAtNanos;
+            if (elapsed >= this.statusDurationNanos) {
+                clearStatus();
+                return;
+            }
+            long remaining = this.statusDurationNanos - elapsed;
+            if (remaining < STATUS_FADE_NANOS) {
+                alpha = Mth.clamp((int) ((remaining * 255L) / STATUS_FADE_NANOS), 0, 255);
+                if (alpha <= 4) {
+                    return;
+                }
+            }
+        }
+
+        int statusX = this.leftX;
+        int maxW = (this.doneX - 8) - statusX;
+        if (maxW < 80) {
+            statusX = 12;
+            maxW = (this.doneX - 8) - statusX;
+        }
+        if (maxW < 24) {
+            return;
+        }
+
+        String displayText = fullText;
+        boolean truncated = false;
+        if (this.font.width(fullText) > maxW) {
+            String ellipsis = "...";
+            int ellipsisW = this.font.width(ellipsis);
+            displayText = this.font.plainSubstrByWidth(fullText, Math.max(0, maxW - ellipsisW)) + ellipsis;
+            truncated = true;
+        }
+
+        int statusY = this.doneY + (BUTTON_HEIGHT - this.font.lineHeight) / 2;
+        int color = (alpha << 24) | (this.statusColor & 0x00FFFFFF);
+        graphics.text(this.font, displayText, statusX, statusY, color, true);
+
+        if (truncated && isInsideRect(mouseX, mouseY, statusX, statusY, Math.min(maxW, this.font.width(displayText)), this.font.lineHeight)) {
+            graphics.setTooltipForNextFrame(this.font, this.statusMessage, mouseX, mouseY);
         }
     }
 
@@ -2312,7 +2374,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             if (updated != null) {
                 this.savedSkins = SkinMenuClient.library().getEntries();
                 rebuildSkinOptions();
-                setStatus(Component.translatable("skinmenu.status.renamed", updated.name()), COLOR_SUCCESS);
+                setTransientStatus(Component.translatable("skinmenu.status.renamed", updated.name()), COLOR_SUCCESS);
             }
             return;
         }
@@ -2395,7 +2457,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                     rebuildSkinOptions();
                     if (!this.closed) {
                         this.selectedSkinId = saved.id();
-                        setStatus(Component.translatable("skinmenu.status.saved_from_cache", saved.name()), COLOR_SUCCESS);
+                        setTransientStatus(Component.translatable("skinmenu.status.saved_from_cache", saved.name()), COLOR_SUCCESS);
                         updateButtonStates();
                     }
                 });
@@ -2499,6 +2561,22 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     private void setStatus(Component message, int color) {
         this.statusMessage = message;
         this.statusColor = color;
+        this.statusSetAtNanos = 0L;
+        this.statusDurationNanos = 0L;
+    }
+
+    private void setTransientStatus(Component message, int color) {
+        this.statusMessage = message;
+        this.statusColor = color;
+        this.statusSetAtNanos = System.nanoTime();
+        this.statusDurationNanos = STATUS_TRANSIENT_NANOS;
+    }
+
+    private void clearStatus() {
+        this.statusMessage = Component.empty();
+        this.statusColor = COLOR_LABEL;
+        this.statusSetAtNanos = 0L;
+        this.statusDurationNanos = 0L;
     }
 
     private static String skinCacheKey(SkinEntry entry) {
