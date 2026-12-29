@@ -5,7 +5,7 @@ Client-side Fabric mod for Minecraft 26.2 that updates the vanilla Skin Customiz
 ## Features
 
 - Replaces the vanilla `Options > Skin Customization` screen with a tabbed layout: `Skin`, `Cape`, and `Options`.
-- Interactive 3D player preview with mouse drag rotation and `Front` / `Back` buttons that live-reflects outer skin layers, model type, and capes.
+- Interactive 3D player preview with drag rotation, inertia, double-click front reset, head tracking, and compact top-right `Flip`, `Play`/`Pause`, and `Elytra` controls that live-reflect outer skin layers, model type, capes, and elytra wings.
 - Skin management:
   - Import 64x64 or 64x32 PNG skins from a local file, direct image URL, or Java Edition player username via `+ Import`, or drag and drop PNG files onto the screen.
   - Auto-detects `Classic` vs `Slim` arm models on import and lets you toggle the model per saved skin.
@@ -37,7 +37,7 @@ Or with the Gradle wrapper if generated:
 ./gradlew build
 ```
 
-Output JAR: `build/libs/skinmenu-1.3.1-26.2.jar`
+Output JAR: `build/libs/skinmenu-1.4.0-26.2.jar`
 
 ## Notes
 
@@ -46,4 +46,4 @@ Output JAR: `build/libs/skinmenu-1.3.1-26.2.jar`
 
 ## License
 
-Licensed under the GNU General Public License v3.0.
+Licensed under the GNU General Public License v3.0. Preview icon PNGs (`preview_play.png`, `preview_pause.png`, `preview_flip.png`) are rasterized from `halfmage/pixelarticons` under the MIT License (see `src/main/resources/assets/skinmenu/textures/gui/PIXELARTICONS_LICENSE.txt`).

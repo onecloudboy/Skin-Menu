@@ -14,13 +14,16 @@ import com.skinmenu.texture.SkinImageUtils;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Options;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.AbstractButton;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.CycleButton;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.options.SkinCustomizationScreen;
 import net.minecraft.client.input.CharacterEvent;
+import net.minecraft.client.input.InputWithModifiers;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.renderer.RenderPipelines;
@@ -110,6 +113,9 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     private static final int ROW_GAP = 2;
     private static final int BUTTON_HEIGHT = 20;
     private static final int BUTTON_GAP = 4;
+    private static final int PREVIEW_ICON_BUTTON_SIZE = 18;
+    private static final int PREVIEW_ICON_BUTTON_GAP = 2;
+    private static final int PREVIEW_ICON_BUTTON_PAD = 4;
     private static final int MAX_SKIN_NAME_LENGTH = 48;
 
     private final AtomicBoolean fileDialogOpen = new AtomicBoolean(false);
@@ -147,8 +153,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     private Component statusMessage = Component.empty();
     private int statusColor = COLOR_LABEL;
 
-    private float savedYaw = SkinPreviewWidget.FRONT_YAW;
-    private float savedPitch = -6.0f;
+    private final SkinPreviewWidget.State previewState = new SkinPreviewWidget.State();
 
     // Layout bounds
     private int leftX;
@@ -170,6 +175,9 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
 
     // Widgets
     private SkinPreviewWidget previewWidget;
+    private final List<PreviewIconButton> previewOverlayButtons = new ArrayList<>();
+    private PreviewIconButton animationButton;
+    private PreviewIconButton elytraButton;
     private Button skinTabButton;
     private Button capeTabButton;
     private Button partsTabButton;
@@ -184,6 +192,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
 
     public SkinMenuScreen(Screen lastScreen, Options options) {
         super(lastScreen, options);
+        PreviewIcons.ensureLoaded();
         this.profileData = SkinMenuClient.lastProfile();
         this.activeAccountSkinUrl = SkinMenuClient.activeAccountSkinUrl();
         if (this.profileData != null) {
@@ -202,11 +211,10 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     protected void init() {
         this.closed = false;
         cancelRename();
-        if (this.previewWidget != null) {
-            this.savedYaw = this.previewWidget.getYaw();
-            this.savedPitch = this.previewWidget.getPitch();
-        }
         clearWidgets();
+        this.previewOverlayButtons.clear();
+        this.animationButton = null;
+        this.elytraButton = null;
         this.importButton = null;
         this.modelButton = null;
         this.deleteButton = null;
@@ -222,28 +230,69 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
 
         computeLayout();
 
-        // Left column: 3D player preview + Front / Back quick buttons
-        int previewH = Math.max(80, (this.contentBottom - 24) - this.contentTop);
+        // Left column: full-height 3D player preview + compact icon buttons inside top-right corner
+        int previewH = Math.max(80, this.contentBottom - this.contentTop);
+        int iconSize = PREVIEW_ICON_BUTTON_SIZE;
+        int iconGap = PREVIEW_ICON_BUTTON_GAP;
+        int toolbarW = iconSize * 3 + iconGap * 2;
+        int toolbarX = this.leftX + this.previewW - PREVIEW_ICON_BUTTON_PAD - toolbarW;
+        int toolbarY = this.contentTop + PREVIEW_ICON_BUTTON_PAD;
+
+        // Add overlay buttons before previewWidget so hit-testing hits them first (never drags/resets preview).
+        // They are rendered after super.extractRenderState on the next stratum so they stay above the 3D model.
+        PreviewIconButton flipButton = addWidget(new PreviewIconButton(
+                toolbarX,
+                toolbarY,
+                iconSize,
+                Component.translatable("skinmenu.preview.flip"),
+                () -> this.previewWidget.flip()
+        ));
+        flipButton.setTooltip(Tooltip.create(Component.translatable("skinmenu.preview.flip.tooltip")));
+        flipButton.setIcon(PreviewIcons.flipIcon(), 12, 12, COLOR_WHITE);
+
+        this.animationButton = addWidget(new PreviewIconButton(
+                toolbarX + iconSize + iconGap,
+                toolbarY,
+                iconSize,
+                Component.translatable("skinmenu.preview.animation"),
+                () -> {
+                    this.previewWidget.toggleWalking();
+                    updatePreviewControlStates();
+                }
+        ));
+
+        this.elytraButton = addWidget(new PreviewIconButton(
+                toolbarX + (iconSize + iconGap) * 2,
+                toolbarY,
+                iconSize,
+                Component.translatable("skinmenu.preview.elytra"),
+                () -> {
+                    this.previewWidget.toggleShowElytra();
+                    updatePreviewControlStates();
+                }
+        ));
+        this.elytraButton.setTooltip(Tooltip.create(Component.translatable("skinmenu.preview.elytra.tooltip")));
+
+        this.previewOverlayButtons.add(flipButton);
+        this.previewOverlayButtons.add(this.animationButton);
+        this.previewOverlayButtons.add(this.elytraButton);
+
         this.previewWidget = addRenderableWidget(new SkinPreviewWidget(
                 this.leftX,
                 this.contentTop,
                 this.previewW,
                 previewH,
                 this.options,
-                this::buildPreviewSkin
+                this.previewState,
+                this::buildPreviewSkin,
+                () -> SkinMenuClient.settings().elytraOnlyCape()
         ));
-        this.previewWidget.setAngles(this.savedYaw, this.savedPitch);
+        this.previewWidget.setBlockedTopRight(
+                toolbarW + PREVIEW_ICON_BUTTON_PAD + 2,
+                iconSize + PREVIEW_ICON_BUTTON_PAD + 2
+        );
         this.previewWidget.setForceShowCape(this.activeTab == Tab.CAPE);
-
-        int viewBtnGap = 4;
-        int viewBtnW = (this.previewW - viewBtnGap) / 2;
-        int viewBtnY = this.contentBottom - 20;
-        addRenderableWidget(Button.builder(Component.translatable("skinmenu.preview.front"), btn -> this.previewWidget.faceFront())
-                .bounds(this.leftX, viewBtnY, viewBtnW, 20)
-                .build());
-        addRenderableWidget(Button.builder(Component.translatable("skinmenu.preview.back"), btn -> this.previewWidget.faceBack())
-                .bounds(this.leftX + viewBtnW + viewBtnGap, viewBtnY, this.previewW - viewBtnW - viewBtnGap, 20)
-                .build());
+        updatePreviewControlStates();
 
         // Right column: Top tabs
         int tabGap = 4;
@@ -467,6 +516,93 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 : null);
     }
 
+    private void updatePreviewControlStates() {
+        if (this.previewWidget == null) {
+            return;
+        }
+        if (this.animationButton != null) {
+            boolean walking = this.previewWidget.isWalking();
+            this.animationButton.setIcon(
+                    walking ? PreviewIcons.pauseIcon() : PreviewIcons.playIcon(),
+                    12,
+                    12,
+                    walking ? COLOR_SUCCESS : COLOR_WHITE
+            );
+            this.animationButton.setOverrideRenderHighlightedSprite(walking ? () -> true : null);
+            this.animationButton.setTooltip(Tooltip.create(Component.translatable(
+                    walking ? "skinmenu.preview.animation.pause.tooltip" : "skinmenu.preview.animation.play.tooltip"
+            )));
+        }
+        if (this.elytraButton != null) {
+            boolean showElytra = this.previewWidget.isShowElytra();
+            this.elytraButton.setIcon(
+                    PreviewIcons.elytraIcon(),
+                    12,
+                    12,
+                    showElytra ? COLOR_SUCCESS : COLOR_WHITE
+            );
+            this.elytraButton.setOverrideRenderHighlightedSprite(showElytra ? () -> true : null);
+        }
+    }
+
+    private static final class PreviewIconButton extends AbstractButton {
+        private final Runnable onPressAction;
+        private Identifier icon;
+        private int iconWidth;
+        private int iconHeight;
+        private int iconColor = COLOR_WHITE;
+
+        private PreviewIconButton(int x, int y, int size, Component narration, Runnable onPressAction) {
+            super(x, y, size, size, narration);
+            this.onPressAction = onPressAction;
+        }
+
+        private void setIcon(Identifier icon, int iconWidth, int iconHeight, int iconColor) {
+            this.icon = icon;
+            this.iconWidth = iconWidth;
+            this.iconHeight = iconHeight;
+            this.iconColor = iconColor;
+        }
+
+        @Override
+        public void onPress(InputWithModifiers input) {
+            this.onPressAction.run();
+        }
+
+        @Override
+        public boolean shouldTakeFocusAfterInteraction() {
+            // Avoid leaving one-shot or OFF toolbar icons stuck highlighted after mouse clicks.
+            return false;
+        }
+
+        @Override
+        protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+            extractDefaultSprite(graphics);
+            if (this.icon != null) {
+                int iconX = getX() + (getWidth() - this.iconWidth) / 2;
+                int iconY = getY() + (getHeight() - this.iconHeight) / 2;
+                graphics.blit(
+                        RenderPipelines.GUI_TEXTURED,
+                        this.icon,
+                        iconX,
+                        iconY,
+                        0.0f,
+                        0.0f,
+                        this.iconWidth,
+                        this.iconHeight,
+                        this.iconWidth,
+                        this.iconHeight,
+                        this.iconColor
+                );
+            }
+        }
+
+        @Override
+        protected void updateWidgetNarration(NarrationElementOutput output) {
+            defaultButtonNarrationText(output);
+        }
+    }
+
     private void switchTab(Tab tab) {
         if (this.activeTab == tab) {
             return;
@@ -479,8 +615,6 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             } else if (tab == Tab.SKIN) {
                 this.previewWidget.faceFront();
             }
-            this.savedYaw = this.previewWidget.getYaw();
-            this.savedPitch = this.previewWidget.getPitch();
         }
         rebuildWidgets();
     }
@@ -1571,6 +1705,13 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         }
 
         super.extractRenderState(graphics, mouseX, mouseY, partialTick);
+
+        if (!this.previewOverlayButtons.isEmpty()) {
+            graphics.nextStratum();
+            for (PreviewIconButton button : this.previewOverlayButtons) {
+                button.extractRenderState(graphics, mouseX, mouseY, partialTick);
+            }
+        }
 
         if (!this.statusMessage.getString().isEmpty()) {
             String trimmed = this.font.plainSubstrByWidth(this.statusMessage.getString(), this.width - 24);

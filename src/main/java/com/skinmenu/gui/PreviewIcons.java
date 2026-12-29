@@ -1,0 +1,152 @@
+package com.skinmenu.gui;
+
+import com.mojang.blaze3d.platform.NativeImage;
+import com.skinmenu.SkinMenuClient;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.Resource;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.Arrays;
+import java.util.Optional;
+
+final class PreviewIcons {
+    private static final Identifier ELYTRA_ITEM_TEXTURE = Identifier.withDefaultNamespace("textures/item/elytra.png");
+    private static final Identifier PLAY_ID = Identifier.fromNamespaceAndPath(SkinMenuClient.MOD_ID, "gui/preview_play");
+    private static final Identifier PAUSE_ID = Identifier.fromNamespaceAndPath(SkinMenuClient.MOD_ID, "gui/preview_pause");
+    private static final Identifier FLIP_ID = Identifier.fromNamespaceAndPath(SkinMenuClient.MOD_ID, "gui/preview_flip");
+    private static final Identifier ELYTRA_SILHOUETTE_ID = Identifier.fromNamespaceAndPath(SkinMenuClient.MOD_ID, "gui/preview_elytra");
+
+    private static final int ELYTRA_ICON_SIZE = 12;
+    private static final int MAX_ELYTRA_TEXTURE_BYTES = 1024 * 1024;
+
+    private static boolean bundledLoaded;
+    private static boolean playAvailable;
+    private static boolean pauseAvailable;
+    private static boolean flipAvailable;
+
+    private static boolean elytraAvailable;
+    private static byte[] cachedElytraBytes;
+
+    private PreviewIcons() {
+    }
+
+    static void ensureLoaded() {
+        if (!bundledLoaded) {
+            bundledLoaded = true;
+            playAvailable = registerBundledIcon(PLAY_ID, "preview_play.png");
+            pauseAvailable = registerBundledIcon(PAUSE_ID, "preview_pause.png");
+            flipAvailable = registerBundledIcon(FLIP_ID, "preview_flip.png");
+        }
+        refreshElytraSilhouette();
+    }
+
+    static Identifier playIcon() {
+        return playAvailable ? PLAY_ID : null;
+    }
+
+    static Identifier pauseIcon() {
+        return pauseAvailable ? PAUSE_ID : null;
+    }
+
+    static Identifier flipIcon() {
+        return flipAvailable ? FLIP_ID : null;
+    }
+
+    static Identifier elytraIcon() {
+        return elytraAvailable ? ELYTRA_SILHOUETTE_ID : null;
+    }
+
+    private static boolean registerBundledIcon(Identifier id, String fileName) {
+        String resourcePath = "/assets/" + SkinMenuClient.MOD_ID + "/textures/gui/" + fileName;
+        try (InputStream stream = PreviewIcons.class.getResourceAsStream(resourcePath)) {
+            if (stream == null) {
+                SkinMenuClient.LOGGER.warn("Missing bundled preview icon: {}", resourcePath);
+                return false;
+            }
+            NativeImage image = NativeImage.read(stream);
+            DynamicTexture texture = new DynamicTexture(() -> id.toString(), image);
+            Minecraft.getInstance().getTextureManager().register(id, texture);
+            return true;
+        } catch (IOException e) {
+            SkinMenuClient.LOGGER.warn("Failed to load bundled preview icon: {}", resourcePath, e);
+            return false;
+        }
+    }
+
+    private static void refreshElytraSilhouette() {
+        Optional<Resource> resource = Minecraft.getInstance().getResourceManager().getResource(ELYTRA_ITEM_TEXTURE);
+        if (resource.isEmpty()) {
+            SkinMenuClient.LOGGER.warn("Missing built-in elytra item texture: {}", ELYTRA_ITEM_TEXTURE);
+            return;
+        }
+
+        byte[] rawBytes;
+        try (InputStream stream = resource.get().open()) {
+            rawBytes = stream.readNBytes(MAX_ELYTRA_TEXTURE_BYTES + 1);
+        } catch (IOException e) {
+            SkinMenuClient.LOGGER.warn("Failed to read built-in elytra item texture", e);
+            return;
+        }
+        if (rawBytes.length > MAX_ELYTRA_TEXTURE_BYTES) {
+            SkinMenuClient.LOGGER.warn("Skipping oversized built-in elytra item texture ({} bytes+)", MAX_ELYTRA_TEXTURE_BYTES);
+            return;
+        }
+
+        if (elytraAvailable && Arrays.equals(rawBytes, cachedElytraBytes)) {
+            return;
+        }
+
+        try (NativeImage source = NativeImage.read(rawBytes)) {
+            NativeImage silhouette = downsampleToWhiteSilhouette(source, ELYTRA_ICON_SIZE, ELYTRA_ICON_SIZE);
+            if (silhouette == null) {
+                SkinMenuClient.LOGGER.warn("Skipping empty built-in elytra item texture");
+                return;
+            }
+            DynamicTexture texture = new DynamicTexture(() -> ELYTRA_SILHOUETTE_ID.toString(), silhouette);
+            Minecraft.getInstance().getTextureManager().register(ELYTRA_SILHOUETTE_ID, texture);
+            cachedElytraBytes = rawBytes;
+            elytraAvailable = true;
+        } catch (IOException e) {
+            SkinMenuClient.LOGGER.warn("Failed to decode built-in elytra item texture", e);
+        }
+    }
+
+    private static NativeImage downsampleToWhiteSilhouette(NativeImage source, int targetW, int targetH) {
+        int srcW = source.getWidth();
+        int srcH = source.getHeight();
+        if (srcW <= 0 || srcH <= 0) {
+            return null;
+        }
+        NativeImage out = new NativeImage(targetW, targetH, true);
+        for (int y = 0; y < targetH; y++) {
+            int y0 = y * srcH;
+            int y1 = (y + 1) * srcH;
+            int syStart = y0 / targetH;
+            int syEnd = (y1 - 1) / targetH;
+            for (int x = 0; x < targetW; x++) {
+                int x0 = x * srcW;
+                int x1 = (x + 1) * srcW;
+                int sxStart = x0 / targetW;
+                int sxEnd = (x1 - 1) / targetW;
+
+                long alphaSum = 0L;
+                long weightSum = 0L;
+                for (int sy = syStart; sy <= syEnd; sy++) {
+                    int wy = Math.min(y1, (sy + 1) * targetH) - Math.max(y0, sy * targetH);
+                    for (int sx = sxStart; sx <= sxEnd; sx++) {
+                        int wx = Math.min(x1, (sx + 1) * targetW) - Math.max(x0, sx * targetW);
+                        long weight = (long) wx * wy;
+                        int alpha = (source.getPixel(sx, sy) >>> 24) & 0xFF;
+                        alphaSum += alpha * weight;
+                        weightSum += weight;
+                    }
+                }
+                out.setPixel(x, y, alphaSum > (weightSum * 255L) / 2L ? 0xFFFFFFFF : 0x00000000);
+            }
+        }
+        return out;
+    }
+}
