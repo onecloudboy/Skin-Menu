@@ -44,8 +44,11 @@ public final class SkinPreviewWidget extends AbstractWidget {
     private static final float ANGLE_SMOOTH_RATE = 12.0f;
     private static final float HEAD_SMOOTH_RATE = 10.0f;
     private static final float WALK_BLEND_RATE = 8.0f;
-    private static final float WALK_CYCLE_SPEED = 7.5f;
-    private static final float WALK_ANIM_SPEED = 0.72f;
+    private static final float WALK_TICKS_PER_SECOND = 20.0f;
+    private static final float WALK_SPEED_SCALE = 0.6f;
+    private static final float WALK_ANIM_SPEED = 0.863f;
+    private static final float WALK_CAPE_LEAN = 65.0f;
+    private static final float WALK_CAPE_BOUNCE = 3.2f;
     private static final float INERTIA_DAMPING = 6.0f;
     private static final float MAX_VELOCITY = 720.0f;
     private static final float VELOCITY_EMA_ALPHA = 0.45f;
@@ -133,7 +136,6 @@ public final class SkinPreviewWidget extends AbstractWidget {
         this.renderState.isBaby = false;
         this.renderState.isUpsideDown = false;
         this.renderState.isSpectator = false;
-        this.renderState.capeLean = 0.0f;
         this.renderState.capeLean2 = 0.0f;
         this.renderState.elytraRotY = 0.0f;
         this.renderState.leftArmPose = HumanoidModel.ArmPose.EMPTY;
@@ -220,8 +222,9 @@ public final class SkinPreviewWidget extends AbstractWidget {
 
         double elapsedSeconds = (now - this.state.startTimeNanos) / 1_000_000_000.0;
         float idleFlap = 7.0f + (float) Math.sin(elapsedSeconds * 1.4) * 2.5f;
-        float walkFlap = 11.0f + (float) Math.sin(elapsedSeconds * 6.0) * 3.0f;
+        float walkFlap = (float) Math.sin(this.state.walkAnimationPos * 0.6662f * 2.0f) * WALK_CAPE_BOUNCE;
         float capeFlap = Mth.lerp(this.state.walkBlend, idleFlap, walkFlap);
+        float capeLean = WALK_CAPE_LEAN * this.state.walkBlend;
 
         boolean showElytra = this.state.showElytra;
         ItemStack chestEquipment = showElytra ? getPreviewElytra() : ItemStack.EMPTY;
@@ -233,6 +236,7 @@ public final class SkinPreviewWidget extends AbstractWidget {
         this.renderState.walkAnimationPos = this.state.walkAnimationPos;
         this.renderState.walkAnimationSpeed = WALK_ANIM_SPEED * this.state.walkBlend;
         this.renderState.capeFlap = capeFlap;
+        this.renderState.capeLean = capeLean;
         this.renderState.elytraRotX = showElytra ? ELYTRA_REST_ROT_X : 0.0f;
         this.renderState.elytraRotZ = showElytra ? ELYTRA_REST_ROT_Z : 0.0f;
         this.renderState.showCape = this.forceShowCape
@@ -327,7 +331,8 @@ public final class SkinPreviewWidget extends AbstractWidget {
             this.state.walkBlend = targetBlend;
         }
         if (this.state.walkBlend > 0.001f) {
-            this.state.walkAnimationPos += dt * WALK_CYCLE_SPEED * this.state.walkBlend;
+            // Vanilla WalkAnimationState integrates walkAnimationSpeed once per tick (20 TPS).
+            this.state.walkAnimationPos += dt * WALK_TICKS_PER_SECOND * WALK_SPEED_SCALE * (WALK_ANIM_SPEED * this.state.walkBlend);
         }
     }
 
