@@ -1,4 +1,4 @@
-# SkinMenu
+# Skin Menu
 
 Client-side Fabric mod for Minecraft 26.2 that updates the vanilla Skin Customization screen so you can change your skin and cape in-game instead of logging into minecraft.net.
 

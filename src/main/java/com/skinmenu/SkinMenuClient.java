@@ -49,7 +49,7 @@ public final class SkinMenuClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         ensureInitialized();
-        LOGGER.info("SkinMenu initialized");
+        LOGGER.info("Skin Menu initialized");
         captureCurrentSkinAsync();
     }
 

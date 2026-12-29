@@ -2,17 +2,21 @@
   "schemaVersion": 1,
   "id": "skinmenu",
   "version": "${version}",
-  "name": "SkinMenu",
+  "name": "Skin Menu",
   "description": "Upgrades the in-game Skin Customization screen so you can change your Minecraft skin and cape without leaving the game.",
   "authors": [
     "onecloudboy"
   ],
   "contact": {},
   "license": "GPL-3.0-only",
+  "icon": "assets/skinmenu/icon.png",
   "environment": "client",
   "entrypoints": {
     "client": [
       "com.skinmenu.SkinMenuClient"
+    ],
+    "modmenu": [
+      "com.skinmenu.compat.ModMenuIntegration"
     ]
   },
   "mixins": [

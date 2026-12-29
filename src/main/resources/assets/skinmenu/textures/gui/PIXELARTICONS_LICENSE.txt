@@ -1,4 +1,4 @@
-SkinMenu bundles rasterized 12x12 PNG versions of the following icons from
+Skin Menu bundles rasterized 12x12 PNG versions of the following icons from
 halfmage/pixelarticons (https://github.com/halfmage/pixelarticons):
 - preview_play.png (from svg/play.svg)
 - preview_pause.png (from svg/pause.svg)

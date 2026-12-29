@@ -28,6 +28,8 @@ import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.InputWithModifiers;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.resources.DefaultPlayerSkin;
 import net.minecraft.core.ClientAsset;
@@ -713,9 +715,6 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             this.applySkinButton.setMessage(Component.translatable(
                     this.sessionOffline ? "skinmenu.skin.apply.offline" : "skinmenu.skin.apply"
             ));
-            this.applySkinButton.setTooltip(this.sessionOffline
-                    ? null
-                    : Tooltip.create(Component.translatable("skinmenu.action.sync.tooltip")));
             this.applySkinButton.active = selectedOption != null && !this.busy;
         }
 
@@ -724,7 +723,6 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             this.applyCapeButton.setMessage(Component.translatable(
                     hideSelected ? "skinmenu.cape.hide" : "skinmenu.cape.apply"
             ));
-            this.applyCapeButton.setTooltip(Tooltip.create(Component.translatable("skinmenu.action.sync.tooltip")));
             this.applyCapeButton.active = !this.busy && !this.sessionOffline && !this.profileLoading && this.profileData != null;
         }
         if (this.refreshButton != null) {
@@ -1589,7 +1587,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                     this.busy = false;
                     if (error != null) {
                         Throwable cause = MinecraftServicesClient.unwrapCause(error);
-                        if (cause instanceof ApiException api && api.isUnauthorized()) {
+                        if (MinecraftServicesClient.isOfflineError(cause)) {
                             this.sessionOffline = true;
                         }
                         if (!this.closed) {
@@ -1686,6 +1684,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                     if (!this.closed) {
                         setTransientStatus(Component.translatable("skinmenu.status.skin_applied"), COLOR_SUCCESS);
                         updateButtonStates();
+                        promptRejoinIfMultiplayer();
                     }
                 });
             });
@@ -1719,7 +1718,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 this.busy = false;
                 if (error != null) {
                     Throwable cause = MinecraftServicesClient.unwrapCause(error);
-                    if (cause instanceof ApiException api && api.isUnauthorized()) {
+                    if (MinecraftServicesClient.isOfflineError(cause)) {
                         this.sessionOffline = true;
                     }
                     if (!this.closed) {
@@ -1787,9 +1786,21 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 if (!this.closed) {
                     setTransientStatus(Component.translatable(hide ? "skinmenu.status.cape_hidden" : "skinmenu.status.cape_applied"), COLOR_SUCCESS);
                     updateButtonStates();
+                    promptRejoinIfMultiplayer();
                 }
             });
         });
+    }
+
+    private void promptRejoinIfMultiplayer() {
+        if (this.minecraft == null || this.minecraft.level == null || this.minecraft.isLocalServer()) {
+            return;
+        }
+        ServerData server = this.minecraft.getCurrentServer();
+        if (server == null || server.isRealm() || server.ip == null || !ServerAddress.isValidAddress(server.ip)) {
+            return;
+        }
+        this.minecraft.gui.setScreen(new RejoinConfirmScreen(this, server));
     }
 
     private void openSkinsFolder() {
@@ -1952,14 +1963,8 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         String fullName = accountDisplayName();
         int textX = iconX + iconSize + 4;
         int maxTextW = Math.max(8, w - (textX - x) - 4);
-        String displayName = fullName;
-        boolean truncated = false;
-        if (this.font.width(fullName) > maxTextW) {
-            String ellipsis = "...";
-            int ellipsisW = this.font.width(ellipsis);
-            displayName = this.font.plainSubstrByWidth(fullName, Math.max(0, maxTextW - ellipsisW)) + ellipsis;
-            truncated = true;
-        }
+        String displayName = truncateWithEllipsis(fullName, maxTextW);
+        boolean truncated = !displayName.equals(fullName);
         int textY = y + (h - this.font.lineHeight) / 2;
         graphics.text(this.font, displayName, textX, textY, tint, true);
 
@@ -1999,14 +2004,8 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             return;
         }
 
-        String displayText = fullText;
-        boolean truncated = false;
-        if (this.font.width(fullText) > maxW) {
-            String ellipsis = "...";
-            int ellipsisW = this.font.width(ellipsis);
-            displayText = this.font.plainSubstrByWidth(fullText, Math.max(0, maxW - ellipsisW)) + ellipsis;
-            truncated = true;
-        }
+        String displayText = truncateWithEllipsis(fullText, maxW);
+        boolean truncated = !displayText.equals(fullText);
 
         int statusY = this.doneY + (BUTTON_HEIGHT - this.font.lineHeight) / 2;
         int color = (alpha << 24) | (this.statusColor & 0x00FFFFFF);
@@ -2638,6 +2637,15 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             }
         }
         return null;
+    }
+
+    private String truncateWithEllipsis(String text, int maxW) {
+        if (this.font.width(text) <= maxW) {
+            return text;
+        }
+        String ellipsis = "...";
+        int ellipsisW = this.font.width(ellipsis);
+        return this.font.plainSubstrByWidth(text, Math.max(0, maxW - ellipsisW)) + ellipsis;
     }
 
     private void setStatus(Component message, int color) {
