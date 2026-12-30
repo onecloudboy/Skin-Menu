@@ -7,6 +7,7 @@ import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.network.chat.CommonComponents;
@@ -75,6 +76,9 @@ final class RejoinConfirmScreen extends OverlayScreen {
         }
         ServerAddress address = ServerAddress.parseString(this.server.ip);
         Screen multiplayerParent = new JoinMultiplayerScreen(new TitleScreen());
+        if (mc.level != null) {
+            mc.level.disconnect(ClientLevel.DEFAULT_QUIT_MESSAGE);
+        }
         mc.disconnect(multiplayerParent, false);
         ConnectScreen.startConnecting(multiplayerParent, mc, address, this.server, false, null);
     }
