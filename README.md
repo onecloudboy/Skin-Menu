@@ -21,23 +21,20 @@ Upgrades the in-game Skin Customization screen so you can change your Minecraft 
 
 ## Building
 
+Requires Gradle 9.9.4 (no wrapper script is included in the repository):
+
 ```bash
 gradle build
 ```
 
-Or with the Gradle wrapper if generated:
-
-```bash
-./gradlew build
-```
-
-Output JAR: `build/libs/skin-menu-1.5.0-26.2.jar`
+Output JAR: `build/libs/skin-menu-1.5.1-26.2.jar`
 
 ## Notes
 
 - Changes made to your skin or cape are sent directly to `api.minecraftservices.com` using your active Minecraft session token. Your token is never written to disk or logged.
+- Importing by username queries `api.mojang.com` and `sessionserver.mojang.com`, and importing by link connects to the user-supplied HTTPS URL. None of these requests include your session token.
 - Other players on servers will see your updated skin or cape once they rejoin or Minecraft's session texture cache refreshes.
 
 ## License
 
-Licensed under the GNU General Public License v3.0. Preview and footer icon PNGs (`preview_play.png`, `preview_pause.png`, `preview_flip.png`, `preview_user.png`) are rasterized from `halfmage/pixelarticons` under the MIT License (see `src/main/resources/assets/skinmenu/textures/gui/PIXELARTICONS_LICENSE.txt`).
+Licensed under `GPL-3.0-only`. Preview and footer icon PNGs (`preview_play.png`, `preview_pause.png`, `preview_flip.png`, `preview_user.png`) are rasterized from `halfmage/pixelarticons` under the MIT License (see `src/main/resources/assets/skinmenu/textures/gui/PIXELARTICONS_LICENSE.txt`).

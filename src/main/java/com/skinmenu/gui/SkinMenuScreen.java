@@ -5,7 +5,6 @@ import com.mojang.blaze3d.platform.NativeImage;
 import com.skinmenu.SkinMenuClient;
 import com.skinmenu.api.MinecraftServicesClient;
 import com.skinmenu.api.ProfileData;
-import com.skinmenu.api.ProfileData.ApiException;
 import com.skinmenu.api.ProfileData.CapeInfo;
 import com.skinmenu.api.ProfileData.SkinInfo;
 import com.skinmenu.storage.CachedSkinEntry;
@@ -136,7 +135,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     private static final long STATUS_TRANSIENT_NANOS = 3_500_000_000L;
     private static final long STATUS_FADE_NANOS = 400_000_000L;
 
-    private final AtomicBoolean fileDialogOpen = new AtomicBoolean(false);
+    private static final AtomicBoolean FILE_DIALOG_OPEN = new AtomicBoolean(false);
     private final Map<String, Identifier> skinTextureIds = new HashMap<>();
     private final Map<String, Identifier> capeTextureIds = new HashMap<>();
     private final Set<String> pendingTextureLoads = new HashSet<>();
@@ -152,9 +151,10 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     private boolean accountSkinLoading;
     private boolean profileLoading;
     private boolean profileLoadedOnce;
-    private boolean sessionOffline;
+    private volatile boolean sessionOffline;
     private boolean busy;
     private boolean closed;
+    private boolean overlayResize;
 
     private String selectedSkinId = CURRENT_SKIN_ID;
     private String selectedCapeId = NO_CAPE_ID;
@@ -250,9 +250,24 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         // Handled by SkinMenuScreen's tabbed layout inside init().
     }
 
+    void resizeForOverlay(int width, int height) {
+        boolean wasClosed = this.closed;
+        this.overlayResize = true;
+        try {
+            this.width = width;
+            this.height = height;
+            init();
+        } finally {
+            this.overlayResize = false;
+            this.closed = wasClosed;
+        }
+    }
+
     @Override
     protected void init() {
-        this.closed = false;
+        if (!this.overlayResize) {
+            this.closed = false;
+        }
         cancelRename();
         clearWidgets();
         this.previewOverlayButtons.clear();
@@ -377,6 +392,9 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         updateFooterLayout();
 
         updateButtonStates();
+        if (this.overlayResize) {
+            return;
+        }
         preloadSavedSkinTextures();
         ensureSelectedTextureLoaded();
         if (this.profileData != null) {
@@ -412,12 +430,12 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         this.listW = this.rightW;
         if (this.activeTab == Tab.SKIN) {
             int skinControlsH = BUTTON_HEIGHT * 2 + BUTTON_GAP * 2;
-            this.listH = Math.max(50, (this.contentBottom - skinControlsH) - this.panelTop);
+            this.listH = Math.max(0, (this.contentBottom - skinControlsH) - this.panelTop);
         } else if (this.activeTab == Tab.CAPE) {
             int capeControlsH = BUTTON_HEIGHT + BUTTON_GAP;
-            this.listH = Math.max(50, (this.contentBottom - capeControlsH) - this.panelTop);
+            this.listH = Math.max(0, (this.contentBottom - capeControlsH) - this.panelTop);
         } else {
-            this.listH = Math.max(50, this.contentBottom - this.panelTop);
+            this.listH = Math.max(0, this.contentBottom - this.panelTop);
         }
     }
 
@@ -468,31 +486,42 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         int padX;
         int padY;
         int colGap = 4;
-        int btnH = this.listH < 141 ? 18 : 20;
+        int btnH;
         int rowGap;
         int labelGap;
         int dividerGap;
+        int labelH = this.font.lineHeight;
         if (this.listH >= 173) {
             padX = 8;
             padY = 8;
             rowGap = 4;
             labelGap = 5;
             dividerGap = 8;
+            btnH = 20;
         } else if (this.listH >= 160) {
             padX = 6;
             padY = 6;
             rowGap = 3;
             labelGap = 4;
             dividerGap = 6;
-        } else {
+            btnH = 20;
+        } else if (this.listH >= 131) {
             padX = 5;
             padY = 3;
             rowGap = 2;
             labelGap = 2;
             dividerGap = 3;
+            btnH = 18;
+        } else {
+            padX = 4;
+            padY = 1;
+            rowGap = 1;
+            labelGap = 1;
+            dividerGap = 1;
+            int fixedH = padY * 2 + labelH * 2 + labelGap * 2 + rowGap * 3 + dividerGap * 2 + 1;
+            btnH = Mth.clamp((this.listH - fixedH) / 5, 10, 18);
         }
 
-        int labelH = this.font.lineHeight;
         this.optionsInnerX = this.listX + padX;
         this.optionsInnerW = this.listW - padX * 2;
         this.partsHeaderY = this.panelTop + padY;
@@ -693,7 +722,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             this.partsTabButton.active = this.activeTab != Tab.PARTS;
         }
         if (this.importButton != null) {
-            this.importButton.active = !this.fileDialogOpen.get();
+            this.importButton.active = !FILE_DIALOG_OPEN.get();
         }
         if (this.folderButton != null) {
             this.folderButton.active = true;
@@ -750,9 +779,14 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         int rightEdge = Math.min(this.width - 12, this.rightX + this.rightW);
         int refreshX = rightEdge - BUTTON_HEIGHT;
         int leftLimit = this.doneX + this.doneW + 8;
-        int maxBoxW = Math.max(48, Math.min(130, refreshX - BUTTON_GAP - leftLimit));
-        this.accountBoxW = Mth.clamp(desiredW, 48, maxBoxW);
-        this.accountBoxX = refreshX - BUTTON_GAP - this.accountBoxW;
+        int available = refreshX - BUTTON_GAP - leftLimit;
+        if (available < 24) {
+            this.accountBoxW = 0;
+            this.accountBoxX = refreshX;
+        } else {
+            this.accountBoxW = Mth.clamp(desiredW, Math.min(48, available), Math.min(130, available));
+            this.accountBoxX = refreshX - BUTTON_GAP - this.accountBoxW;
+        }
         this.refreshButton.setPosition(refreshX, this.accountBoxY);
     }
 
@@ -827,6 +861,10 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             return;
         }
 
+        if (userTriggered) {
+            this.failedTextureLoads.clear();
+            this.failedRemoteSlotIds.clear();
+        }
         this.profileLoading = true;
         final long expectedRevision = SkinMenuClient.currentRevision();
         if (userTriggered || this.activeTab == Tab.CAPE) {
@@ -1096,14 +1134,19 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             }
             try {
                 NativeImage decoded = LocalSkinManager.decodeSkinImage(bytes);
-                String hash = null;
-                if (checkActiveHash) {
-                    hash = SkinImageUtils.computeSkinHash(decoded);
-                    if (SkinMenuClient.library().hasHash(hash)) {
-                        SkinMenuClient.library().recordSourceUrlForHash(hash, normalizedUrl);
+                try {
+                    String hash = null;
+                    if (checkActiveHash) {
+                        hash = SkinImageUtils.computeSkinHash(decoded);
+                        if (SkinMenuClient.library().hasHash(hash)) {
+                            SkinMenuClient.library().recordSourceUrlForHash(hash, normalizedUrl);
+                        }
                     }
+                    return new DecodedSkinPayload(decoded, hash);
+                } catch (Throwable t) {
+                    decoded.close();
+                    throw t;
                 }
-                return new DecodedSkinPayload(decoded, hash);
             } catch (IOException e) {
                 throw new CompletionException(e);
             }
@@ -1261,7 +1304,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     }
 
     private void openImportPopup() {
-        if (this.busy || this.minecraft == null || this.fileDialogOpen.get()) {
+        if (this.busy || this.minecraft == null || FILE_DIALOG_OPEN.get()) {
             return;
         }
         cancelRename();
@@ -1277,6 +1320,14 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             this.skinTextureIds.put(saved.id(), texId);
         } catch (IOException e) {
             SkinMenuClient.LOGGER.warn("Imported skin, but failed to register local preview texture", e);
+        }
+        if (saved.sourceUrl() != null && !saved.sourceUrl().equals(this.activeAccountSkinUrl)) {
+            String cachedKey = SkinCache.textureKeyForUrl(saved.sourceUrl());
+            String cachedId = SkinCache.idForUrl(saved.sourceUrl());
+            this.skinTextureIds.remove(cachedId);
+            this.failedTextureLoads.remove(cachedKey);
+            this.failedRemoteSlotIds.remove(cachedId);
+            SkinMenuClient.skinManager().releaseTexture(cachedKey);
         }
         this.savedSkins = SkinMenuClient.library().getEntries();
         this.cachedSkins = SkinMenuClient.cache().getEntries();
@@ -1310,7 +1361,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     }
 
     void openImportDialog() {
-        if (!this.fileDialogOpen.compareAndSet(false, true)) {
+        if (!FILE_DIALOG_OPEN.compareAndSet(false, true)) {
             return;
         }
         updateButtonStates();
@@ -1338,7 +1389,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             final Throwable dialogError = failure;
             if (this.minecraft != null) {
                 this.minecraft.execute(() -> {
-                    this.fileDialogOpen.set(false);
+                    FILE_DIALOG_OPEN.set(false);
                     if (this.closed) {
                         return;
                     }
@@ -1351,7 +1402,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                     updateButtonStates();
                 });
             } else {
-                this.fileDialogOpen.set(false);
+                FILE_DIALOG_OPEN.set(false);
             }
         }, "skinmenu-file-dialog");
         dialogThread.setDaemon(true);
@@ -1741,7 +1792,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                         this.ownedCapes
                 );
                 String activeVariant = this.profileData.activeSkin() != null ? this.profileData.activeSkin().variant() : null;
-                SkinMenuClient.markLocalProfileChange(updatedProfile, this.activeAccountSkinUrl, activeVariant);
+                long expectedRevision = SkinMenuClient.markLocalProfileChange(updatedProfile, this.activeAccountSkinUrl, activeVariant);
                 this.profileData = updatedProfile;
 
                 if (hide) {
@@ -1768,6 +1819,9 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                                 return;
                             }
                             this.minecraft.execute(() -> {
+                                if (SkinMenuClient.currentRevision() != expectedRevision) {
+                                    return;
+                                }
                                 try {
                                     Identifier loadedId = SkinMenuClient.skinManager().getOrRegisterCapeTexture(key, bytes);
                                     this.capeTextureIds.put(chosen.id(), loadedId);
@@ -1918,12 +1972,14 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         } else {
             graphics.fill(this.listX, this.panelTop, this.listX + this.listW, this.panelTop + this.listH, COLOR_PANEL_BG);
             graphics.outline(this.listX, this.panelTop, this.listW, this.listH, COLOR_PANEL_BORDER);
-            graphics.text(this.font, Component.translatable("skinmenu.options.section.parts"),
-                    this.optionsInnerX, this.partsHeaderY, COLOR_LABEL, false);
-            graphics.fill(this.optionsInnerX, this.optionsDividerY, this.optionsInnerX + this.optionsInnerW,
-                    this.optionsDividerY + 1, COLOR_PANEL_BORDER);
-            graphics.text(this.font, Component.translatable("skinmenu.options.section.cape"),
-                    this.optionsInnerX, this.capeSectionHeaderY, COLOR_LABEL, false);
+            if (this.listH >= 28) {
+                graphics.text(this.font, Component.translatable("skinmenu.options.section.parts"),
+                        this.optionsInnerX, this.partsHeaderY, COLOR_LABEL, false);
+                graphics.fill(this.optionsInnerX, this.optionsDividerY, this.optionsInnerX + this.optionsInnerW,
+                        this.optionsDividerY + 1, COLOR_PANEL_BORDER);
+                graphics.text(this.font, Component.translatable("skinmenu.options.section.cape"),
+                        this.optionsInnerX, this.capeSectionHeaderY, COLOR_LABEL, false);
+            }
         }
 
         renderAccountBox(graphics, mouseX, mouseY);
@@ -2019,6 +2075,9 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     private void renderSkinList(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         graphics.fill(this.listX, this.listY, this.listX + this.listW, this.listY + this.listH, COLOR_PANEL_BG);
         graphics.outline(this.listX, this.listY, this.listW, this.listH, COLOR_PANEL_BORDER);
+        if (this.listH < 12) {
+            return;
+        }
 
         clampScrolls();
         int pad = 4;
@@ -2163,6 +2222,9 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     private void renderCapeList(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
         graphics.fill(this.listX, this.listY, this.listX + this.listW, this.listY + this.listH, COLOR_PANEL_BG);
         graphics.outline(this.listX, this.listY, this.listW, this.listH, COLOR_PANEL_BORDER);
+        if (this.listH < 12) {
+            return;
+        }
 
         if (this.sessionOffline) {
             graphics.textWithWordWrap(this.font, Component.translatable("skinmenu.cape.offline"),
@@ -2441,7 +2503,13 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             if (!isCurrentRowRenameable() || trimmed.equals(currentRowLabel())) {
                 return;
             }
-            saveRemoteSkinAs(this.activeAccountSkinUrl, getDisplayedModelVariant(null), trimmed, CURRENT_SKIN_ID, null);
+            saveRemoteSkinAs(
+                    this.activeAccountSkinUrl,
+                    getDisplayedModelVariant(null),
+                    trimmed,
+                    CURRENT_SKIN_ID,
+                    SkinCache.textureKeyForUrl(this.activeAccountSkinUrl)
+            );
             return;
         }
 
@@ -2527,7 +2595,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                     if (!CURRENT_SKIN_ID.equals(oldSlotId)) {
                         this.skinTextureIds.remove(oldSlotId);
                     }
-                    if (oldCachedKey != null) {
+                    if (oldCachedKey != null && !oldCachedKey.equals(skinCacheKey(saved))) {
                         this.failedTextureLoads.remove(oldCachedKey);
                         this.failedRemoteSlotIds.remove(oldSlotId);
                         SkinMenuClient.skinManager().releaseTexture(oldCachedKey);

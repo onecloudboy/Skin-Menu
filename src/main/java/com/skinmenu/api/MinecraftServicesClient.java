@@ -17,13 +17,17 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.ConnectException;
+import java.net.Inet4Address;
+import java.net.Inet6Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URI;
+import java.net.URL;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.channels.UnresolvedAddressException;
-import javax.net.ssl.SSLException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -38,6 +42,12 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.regex.Pattern;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 
 public final class MinecraftServicesClient {
     public record ResolvedSkin(String name, String variant, String sourceUrl, byte[] pngBytes) {
@@ -56,6 +66,7 @@ public final class MinecraftServicesClient {
             Pattern.compile("^(?i)(file|ftp|ftps|javascript|data|mailto|about|blob|view-source|ws|wss):.*");
     private static final int MAX_TEXTURE_BYTES = 2 * 1024 * 1024;
     private static final int MAX_IMPORT_SKIN_BYTES = 1024 * 1024;
+    private static final int MAX_API_RESPONSE_BYTES = 1024 * 1024;
     private static final int MAX_REDIRECTS = 3;
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(20);
@@ -64,7 +75,6 @@ public final class MinecraftServicesClient {
     private volatile ExecutorService executor;
     private volatile ExecutorService dnsExecutor;
     private volatile HttpClient httpClient;
-    private volatile HttpClient importHttpClient;
 
     public MinecraftServicesClient() {
     }
@@ -102,30 +112,13 @@ public final class MinecraftServicesClient {
         }
         synchronized (this) {
             if (this.httpClient == null) {
-                // Keep HttpClient on its own internal executor so response tasks never starve behind caller tasks.
+                // Keep HttpClient on its own internal executor and disable redirects so requests stay on pinned hosts.
                 this.httpClient = HttpClient.newBuilder()
-                        .connectTimeout(CONNECT_TIMEOUT)
-                        .followRedirects(HttpClient.Redirect.NORMAL)
-                        .build();
-            }
-            return this.httpClient;
-        }
-    }
-
-    private HttpClient importHttpClient() {
-        HttpClient current = this.importHttpClient;
-        if (current != null) {
-            return current;
-        }
-        synchronized (this) {
-            if (this.importHttpClient == null) {
-                // Manually validate every redirect hop for user-supplied links before connecting.
-                this.importHttpClient = HttpClient.newBuilder()
                         .connectTimeout(CONNECT_TIMEOUT)
                         .followRedirects(HttpClient.Redirect.NEVER)
                         .build();
             }
-            return this.importHttpClient;
+            return this.httpClient;
         }
     }
 
@@ -308,10 +301,10 @@ public final class MinecraftServicesClient {
         return CompletableFuture.supplyAsync(() -> {
             String trimmed = rawUrl == null ? "" : rawUrl.trim();
             boolean upgradedFromHttp = trimmed.regionMatches(true, 0, "http://", 0, 7);
-            URI safeUri = normalizeAndValidateImportUri(trimmed);
-            return new ImportTarget(safeUri, upgradedFromHttp);
+            ValidatedTarget target = normalizeAndValidateImportTarget(trimmed);
+            return new ImportTarget(target, upgradedFromHttp);
         }, dnsExecutor()).thenCompose(target -> downloadWithValidatedRedirects(
-                target.uri(), MAX_IMPORT_SKIN_BYTES, target.upgradedFromHttp(), MAX_REDIRECTS
+                target.target(), MAX_IMPORT_SKIN_BYTES, target.upgradedFromHttp(), MAX_REDIRECTS
         ).thenApply(result -> {
             String normalizedMojangUrl = SkinCache.normalizeTextureUrl(result.finalUri().toString());
             String name = deriveSkinNameFromUrl(result.finalUri());
@@ -319,68 +312,195 @@ public final class MinecraftServicesClient {
         }));
     }
 
-    private record ImportTarget(URI uri, boolean upgradedFromHttp) {
+    private record ValidatedTarget(URI uri, InetAddress pinnedAddress) {
+    }
+
+    private record ImportTarget(ValidatedTarget target, boolean upgradedFromHttp) {
     }
 
     private record DownloadedBytes(URI finalUri, byte[] bytes) {
     }
 
+    private record TextResponse(int statusCode, String body) {
+    }
+
     private CompletableFuture<DownloadedBytes> downloadWithValidatedRedirects(
-            URI safeUri,
+            ValidatedTarget target,
             int maxBytes,
             boolean upgradedFromHttp,
             int redirectsLeft
     ) {
-        HttpRequest request = HttpRequest.newBuilder(safeUri)
-                .timeout(REQUEST_TIMEOUT)
-                .GET()
-                .build();
-        return importHttpClient().sendAsync(request, HttpResponse.BodyHandlers.ofInputStream())
-                .handle((response, error) -> {
-                    if (error != null) {
-                        Throwable cause = unwrapCause(error);
-                        SkinMenuClient.LOGGER.warn("Skin import download failed for {}: {}", safeUri, cause.getMessage());
-                        if (cause instanceof SSLException || (upgradedFromHttp && cause instanceof ConnectException)) {
-                            throw new ApiException("Could not load that link securely over HTTPS. Check that the site supports HTTPS.", cause);
-                        }
-                        if (upgradedFromHttp) {
-                            throw new ApiException("Could not load that link over HTTPS. Check the link and try again.", cause);
-                        }
-                        throw new ApiException("Network error while loading skin.", cause);
+        return CompletableFuture.supplyAsync(() -> executePinnedGet(target, maxBytes, upgradedFromHttp), ioExecutor())
+                .thenCompose(outcome -> {
+                    if (outcome.redirectLocation() == null) {
+                        return CompletableFuture.completedFuture(outcome.downloaded());
                     }
-                    return response;
-                })
-                .thenComposeAsync(response -> {
-                    int status = response.statusCode();
-                    if (isRedirectStatus(status)) {
-                        String location = response.headers().firstValue("location").orElse("").trim();
-                        closeQuietly(response.body());
-                        if (redirectsLeft <= 0) {
-                            return CompletableFuture.failedFuture(
-                                    new ApiException("Too many redirects while loading skin.", status, false)
-                            );
-                        }
-                        if (location.isEmpty()) {
-                            return CompletableFuture.failedFuture(
-                                    new ApiException("Invalid redirect response while loading skin.", status, false)
-                            );
-                        }
-                        URI nextUri;
-                        try {
-                            nextUri = safeUri.resolve(location);
-                        } catch (IllegalArgumentException e) {
-                            return CompletableFuture.failedFuture(
-                                    new ApiException("Invalid redirect target while loading skin.", e)
-                            );
-                        }
-                        return CompletableFuture.supplyAsync(() -> validatePublicHttpsUri(nextUri.toString()), dnsExecutor())
-                                .thenCompose(validated -> downloadWithValidatedRedirects(validated, maxBytes, false, redirectsLeft - 1));
+                    if (redirectsLeft <= 0) {
+                        return CompletableFuture.failedFuture(
+                                new ApiException("Too many redirects while loading skin.", outcome.statusCode(), false)
+                        );
                     }
-                    return CompletableFuture.supplyAsync(() -> new DownloadedBytes(
-                            safeUri,
-                            readStreamBytes(response, safeUri, maxBytes, true)
-                    ), ioExecutor());
-                }, ioExecutor());
+                    String location = outcome.redirectLocation().trim();
+                    if (location.isEmpty()) {
+                        return CompletableFuture.failedFuture(
+                                new ApiException("Invalid redirect response while loading skin.", outcome.statusCode(), false)
+                        );
+                    }
+                    URI nextUri;
+                    try {
+                        nextUri = target.uri().resolve(location);
+                    } catch (IllegalArgumentException e) {
+                        return CompletableFuture.failedFuture(
+                                new ApiException("Invalid redirect target while loading skin.", e)
+                        );
+                    }
+                    return CompletableFuture.supplyAsync(() -> validatePublicHttpsTarget(nextUri.toString()), dnsExecutor())
+                            .thenCompose(validated -> downloadWithValidatedRedirects(validated, maxBytes, false, redirectsLeft - 1));
+                });
+    }
+
+    private record PinnedGetOutcome(int statusCode, String redirectLocation, DownloadedBytes downloaded) {
+    }
+
+    private static PinnedGetOutcome executePinnedGet(ValidatedTarget target, int maxBytes, boolean upgradedFromHttp) {
+        URI safeUri = target.uri();
+        String host = stripIpv6Brackets(safeUri.getHost());
+        int port = safeUri.getPort() == -1 ? 443 : safeUri.getPort();
+        int connectMs = (int) CONNECT_TIMEOUT.toMillis();
+        int readMs = (int) REQUEST_TIMEOUT.toMillis();
+        HttpsURLConnection connection = null;
+        try {
+            URL url = safeUri.toURL();
+            connection = (HttpsURLConnection) url.openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setUseCaches(false);
+            connection.setConnectTimeout(connectMs);
+            connection.setReadTimeout(readMs);
+            connection.setRequestMethod("GET");
+            connection.setSSLSocketFactory(new PinnedSSLSocketFactory(target.pinnedAddress(), host, port, connectMs, readMs));
+            connection.connect();
+
+            int status = connection.getResponseCode();
+            if (isRedirectStatus(status)) {
+                String location = connection.getHeaderField("Location");
+                return new PinnedGetOutcome(status, location == null ? "" : location, null);
+            }
+            InputStream stream = status >= 200 && status < 300 ? connection.getInputStream() : connection.getErrorStream();
+            byte[] bytes = readStreamBytes(stream, status, safeUri, maxBytes, true);
+            return new PinnedGetOutcome(status, null, new DownloadedBytes(safeUri, bytes));
+        } catch (ApiException e) {
+            throw e;
+        } catch (IOException e) {
+            SkinMenuClient.LOGGER.warn("Skin import download failed for {}: {}", redactUrl(safeUri), e.getMessage());
+            if (e instanceof SSLException || (upgradedFromHttp && e instanceof ConnectException)) {
+                throw new ApiException("Could not load that link securely over HTTPS. Check that the site supports HTTPS.", e);
+            }
+            if (upgradedFromHttp) {
+                throw new ApiException("Could not load that link over HTTPS. Check the link and try again.", e);
+            }
+            throw new ApiException("Network error while loading skin.", e);
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+            }
+        }
+    }
+
+    private static final class PinnedSSLSocketFactory extends SSLSocketFactory {
+        private final SSLSocketFactory delegate = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        private final InetAddress pinnedAddress;
+        private final String expectedHost;
+        private final int expectedPort;
+        private final int connectTimeoutMs;
+        private final int readTimeoutMs;
+
+        private PinnedSSLSocketFactory(
+                InetAddress pinnedAddress,
+                String expectedHost,
+                int expectedPort,
+                int connectTimeoutMs,
+                int readTimeoutMs
+        ) {
+            this.pinnedAddress = pinnedAddress;
+            this.expectedHost = expectedHost;
+            this.expectedPort = expectedPort;
+            this.connectTimeoutMs = connectTimeoutMs;
+            this.readTimeoutMs = readTimeoutMs;
+        }
+
+        @Override
+        public String[] getDefaultCipherSuites() {
+            return this.delegate.getDefaultCipherSuites();
+        }
+
+        @Override
+        public String[] getSupportedCipherSuites() {
+            return this.delegate.getSupportedCipherSuites();
+        }
+
+        @Override
+        public Socket createSocket() throws IOException {
+            return createPinnedSocket();
+        }
+
+        @Override
+        public Socket createSocket(Socket s, String host, int port, boolean autoClose) throws IOException {
+            if (s != null && s.isConnected()) {
+                return configureTlsSocket((SSLSocket) this.delegate.createSocket(s, this.expectedHost, port, autoClose));
+            }
+            return createPinnedSocket();
+        }
+
+        @Override
+        public Socket createSocket(String host, int port) throws IOException {
+            return createPinnedSocket();
+        }
+
+        @Override
+        public Socket createSocket(String host, int port, InetAddress localHost, int localPort) throws IOException {
+            return createPinnedSocket();
+        }
+
+        @Override
+        public Socket createSocket(InetAddress host, int port) throws IOException {
+            return createPinnedSocket();
+        }
+
+        @Override
+        public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort) throws IOException {
+            return createPinnedSocket();
+        }
+
+        private Socket createPinnedSocket() throws IOException {
+            Socket plain = new Socket();
+            boolean wrapped = false;
+            try {
+                plain.setSoTimeout(this.readTimeoutMs);
+                plain.connect(new InetSocketAddress(this.pinnedAddress, this.expectedPort), this.connectTimeoutMs);
+                SSLSocket tls = (SSLSocket) this.delegate.createSocket(plain, this.expectedHost, this.expectedPort, true);
+                wrapped = true;
+                return configureTlsSocket(tls);
+            } finally {
+                if (!wrapped) {
+                    try {
+                        plain.close();
+                    } catch (IOException ignored) {
+                    }
+                }
+            }
+        }
+
+        private SSLSocket configureTlsSocket(SSLSocket tls) throws IOException {
+            tls.setSoTimeout(this.readTimeoutMs);
+            SSLParameters params = tls.getSSLParameters();
+            params.setEndpointIdentificationAlgorithm("HTTPS");
+            if (!isIpLiteral(this.expectedHost)) {
+                params.setServerNames(List.of(new SNIHostName(this.expectedHost)));
+            }
+            tls.setSSLParameters(params);
+            tls.startHandshake();
+            return tls;
+        }
     }
 
     private CompletableFuture<byte[]> downloadBytesAsync(URI safeUri, int maxBytes) {
@@ -392,30 +512,38 @@ public final class MinecraftServicesClient {
                 .handle((response, error) -> {
                     if (error != null) {
                         Throwable cause = unwrapCause(error);
-                        SkinMenuClient.LOGGER.warn("Texture download failed for {}: {}", safeUri, cause.getMessage());
+                        SkinMenuClient.LOGGER.warn("Texture download failed for {}: {}", redactUrl(safeUri), cause.getMessage());
                         throw new ApiException("Network error while loading skin.", cause);
                     }
                     return response;
                 })
-                .thenApplyAsync(response -> readStreamBytes(response, safeUri, maxBytes, false), ioExecutor());
+                .thenApplyAsync(response -> readStreamBytes(response.body(), response.statusCode(), safeUri, maxBytes, false), ioExecutor());
     }
 
-    private static byte[] readStreamBytes(HttpResponse<InputStream> response, URI safeUri, int maxBytes, boolean requirePngEarly) {
-        try (InputStream in = response.body()) {
-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                SkinMenuClient.LOGGER.warn("Texture download returned HTTP {} for {}", response.statusCode(), safeUri);
-                throw new ApiException("Failed to download skin (HTTP " + response.statusCode() + ").",
-                        response.statusCode(), false);
-            }
+    private static byte[] readStreamBytes(InputStream stream, int statusCode, URI safeUri, int maxBytes, boolean requirePngEarly) {
+        if (statusCode < 200 || statusCode >= 300) {
+            closeQuietly(stream);
+            SkinMenuClient.LOGGER.warn("Texture download returned HTTP {} for {}", statusCode, redactUrl(safeUri));
+            throw new ApiException("Failed to download skin (HTTP " + statusCode + ").", statusCode, false);
+        }
+        if (stream == null) {
+            throw new ApiException("Failed to download skin (empty response).", statusCode, false);
+        }
+        try (InputStream in = stream) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buffer = new byte[8192];
+            long deadlineNanos = System.nanoTime() + REQUEST_TIMEOUT.toNanos();
             int total = 0;
             boolean headerChecked = !requirePngEarly;
+            boolean ihdrChecked = !requirePngEarly;
             int read;
             while ((read = in.read(buffer)) != -1) {
+                if (System.nanoTime() - deadlineNanos > 0L) {
+                    throw new ApiException("Download timed out while loading skin.", -1, false);
+                }
                 total += read;
                 if (total > maxBytes) {
-                    throw new ApiException("Skin file exceeds the size limit (1 MB).", -1, false);
+                    throw new ApiException("Skin file exceeds the size limit (" + formatLimitLabel(maxBytes) + ").", -1, false);
                 }
                 out.write(buffer, 0, read);
                 if (!headerChecked && out.size() >= 8) {
@@ -424,18 +552,74 @@ public final class MinecraftServicesClient {
                     }
                     headerChecked = true;
                 }
+                if (!ihdrChecked && out.size() >= 24) {
+                    SkinImageUtils.validateSkinIhdr(out.toByteArray());
+                    ihdrChecked = true;
+                }
             }
             byte[] bytes = out.toByteArray();
-            if (requirePngEarly && !SkinImageUtils.hasPngHeader(bytes)) {
-                throw new ApiException("That link does not point to a valid PNG image.", -1, false);
+            if (requirePngEarly) {
+                SkinImageUtils.validateSkinIhdr(bytes);
             }
             return bytes;
         } catch (ApiException e) {
             throw e;
         } catch (IOException e) {
-            SkinMenuClient.LOGGER.warn("Failed reading texture stream for {}: {}", safeUri, e.getMessage());
+            String message = e.getMessage();
+            if (requirePngEarly && message != null && (message.startsWith("Skin must be")
+                    || message.startsWith("PNG ")
+                    || message.startsWith("File is not a valid PNG"))) {
+                throw new ApiException(message, e);
+            }
+            SkinMenuClient.LOGGER.warn("Failed reading texture stream for {}: {}", redactUrl(safeUri), message);
             throw new ApiException("Network error while loading skin.", e);
         }
+    }
+
+    private static String formatLimitLabel(int maxBytes) {
+        if (maxBytes >= 1024 * 1024 && maxBytes % (1024 * 1024) == 0) {
+            return (maxBytes / (1024 * 1024)) + " MB";
+        }
+        return maxBytes + " bytes";
+    }
+
+    private static String redactUrl(URI uri) {
+        if (uri == null) {
+            return "";
+        }
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        if (scheme == null || host == null) {
+            return "<invalid-url>";
+        }
+        int port = uri.getPort();
+        String path = uri.getPath() == null ? "" : uri.getPath();
+        return scheme + "://" + host + (port == -1 ? "" : ":" + port) + path;
+    }
+
+    private static String stripIpv6Brackets(String host) {
+        if (host != null && host.length() >= 2 && host.startsWith("[") && host.endsWith("]")) {
+            return host.substring(1, host.length() - 1);
+        }
+        return host;
+    }
+
+    private static boolean isIpLiteral(String host) {
+        if (host == null || host.isEmpty()) {
+            return false;
+        }
+        if (host.indexOf(':') >= 0) {
+            return true;
+        }
+        boolean digitsAndDots = true;
+        for (int i = 0; i < host.length(); i++) {
+            char ch = host.charAt(i);
+            if (ch != '.' && (ch < '0' || ch > '9')) {
+                digitsAndDots = false;
+                break;
+            }
+        }
+        return digitsAndDots;
     }
 
     private static boolean isRedirectStatus(int status) {
@@ -452,7 +636,7 @@ public final class MinecraftServicesClient {
         }
     }
 
-    private static URI normalizeAndValidateImportUri(String rawUrl) {
+    private static ValidatedTarget normalizeAndValidateImportTarget(String rawUrl) {
         if (rawUrl == null || rawUrl.isBlank()) {
             throw new ApiException("Enter a direct link to a PNG skin file.", -1, false);
         }
@@ -469,10 +653,10 @@ public final class MinecraftServicesClient {
         } else {
             candidate = "https://" + rawUrl;
         }
-        return validatePublicHttpsUri(candidate);
+        return validatePublicHttpsTarget(candidate);
     }
 
-    private static URI validatePublicHttpsUri(String rawUrl) {
+    private static ValidatedTarget validatePublicHttpsTarget(String rawUrl) {
         if (rawUrl == null || rawUrl.isBlank()) {
             throw new ApiException("Enter a direct link to a PNG skin file.", -1, false);
         }
@@ -489,6 +673,10 @@ public final class MinecraftServicesClient {
         if (parsed.getUserInfo() != null && !parsed.getUserInfo().isEmpty()) {
             throw new ApiException("Links with embedded credentials are not allowed.", -1, false);
         }
+        int port = parsed.getPort();
+        if (port != -1 && port != 443) {
+            throw new ApiException("Only standard HTTPS links are allowed.", -1, false);
+        }
         String host = parsed.getHost();
         if (host == null || host.isBlank()) {
             throw new ApiException("Enter a valid link with a host name.", -1, false);
@@ -503,12 +691,12 @@ public final class MinecraftServicesClient {
                     throw new ApiException("Local or private network links are not allowed.", -1, false);
                 }
             }
+            return new ValidatedTarget(parsed, addresses[0]);
         } catch (ApiException e) {
             throw e;
         } catch (Exception e) {
             throw new ApiException("Could not resolve host. Check the link and try again.", e);
         }
-        return parsed;
     }
 
     private static boolean isBlockedAddress(InetAddress addr) {
@@ -517,23 +705,47 @@ public final class MinecraftServicesClient {
             return true;
         }
         byte[] raw = addr.getAddress();
-        if (raw.length == 4) {
+        if (addr instanceof Inet4Address || raw.length == 4) {
             return isBlockedIpv4(raw);
         }
-        if (raw.length == 16) {
-            // Block IPv6 unique-local fc00::/7.
+        if (addr instanceof Inet6Address || raw.length == 16) {
+            // Unique-local fc00::/7
             if ((raw[0] & 0xFE) == 0xFC) {
                 return true;
             }
-            // Unwrap IPv4-mapped IPv6 ::ffff:0:0/96.
-            boolean ipv4Mapped = true;
-            for (int i = 0; i < 10; i++) {
-                if (raw[i] != 0) {
-                    ipv4Mapped = false;
-                    break;
+            // Discard-only 100::/64
+            if (raw[0] == 0x01 && raw[1] == 0x00 && allZero(raw, 2, 8)) {
+                return true;
+            }
+            // Teredo 2001::/32 and documentation 2001:db8::/32
+            if (raw[0] == 0x20 && raw[1] == 0x01) {
+                if (raw[2] == 0x00 && raw[3] == 0x00) {
+                    return true;
+                }
+                if ((raw[2] & 0xFF) == 0x0D && (raw[3] & 0xFF) == 0xB8) {
+                    return true;
                 }
             }
-            if (ipv4Mapped && raw[10] == (byte) 0xFF && raw[11] == (byte) 0xFF) {
+            // 6to4 2002::/16
+            if (raw[0] == 0x20 && raw[1] == 0x02) {
+                return true;
+            }
+            // NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48
+            if (raw[0] == 0x00 && raw[1] == 0x64 && (raw[2] & 0xFF) == 0xFF && (raw[3] & 0xFF) == 0x9B) {
+                if ((allZero(raw, 4, 12)) || (raw[4] == 0x00 && raw[5] == 0x01)) {
+                    return true;
+                }
+            }
+            // IPv4-compatible IPv6 ::a.b.c.d (deprecated)
+            if (allZero(raw, 0, 12)) {
+                return true;
+            }
+            // IPv4-translated IPv6 ::ffff:0:0:0/96
+            if (allZero(raw, 0, 8) && raw[8] == (byte) 0xFF && raw[9] == (byte) 0xFF && raw[10] == 0x00 && raw[11] == 0x00) {
+                return true;
+            }
+            // Unwrap IPv4-mapped IPv6 ::ffff:0:0/96
+            if (allZero(raw, 0, 10) && raw[10] == (byte) 0xFF && raw[11] == (byte) 0xFF) {
                 byte[] v4 = new byte[]{raw[12], raw[13], raw[14], raw[15]};
                 if (isBlockedIpv4(v4)) {
                     return true;
@@ -550,14 +762,44 @@ public final class MinecraftServicesClient {
         return false;
     }
 
+    private static boolean allZero(byte[] raw, int start, int endExclusive) {
+        for (int i = start; i < endExclusive; i++) {
+            if (raw[i] != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static boolean isBlockedIpv4(byte[] raw) {
         int b0 = raw[0] & 0xFF;
         int b1 = raw[1] & 0xFF;
-        if (b0 == 0 || b0 >= 240) {
+        int b2 = raw[2] & 0xFF;
+        if (b0 == 0 || b0 == 10 || b0 == 127 || b0 >= 224) {
             return true;
         }
-        // CGNAT 100.64.0.0/10.
-        return b0 == 100 && (b1 & 0xC0) == 64;
+        if (b0 == 100 && (b1 & 0xC0) == 64) {
+            return true;
+        }
+        if (b0 == 169 && b1 == 254) {
+            return true;
+        }
+        if (b0 == 172 && (b1 & 0xF0) == 16) {
+            return true;
+        }
+        if (b0 == 192 && b1 == 168) {
+            return true;
+        }
+        if (b0 == 192 && b1 == 0 && (b2 == 0 || b2 == 2)) {
+            return true;
+        }
+        if (b0 == 198 && (b1 & 0xFE) == 18) {
+            return true;
+        }
+        if (b0 == 198 && b1 == 51 && b2 == 100) {
+            return true;
+        }
+        return b0 == 203 && b1 == 0 && b2 == 113;
     }
 
     private static SkinInfo parseSessionSkin(String sessionJson, String playerName) {
@@ -630,19 +872,50 @@ public final class MinecraftServicesClient {
         return URI.create(normalized);
     }
 
-    private CompletableFuture<HttpResponse<String>> sendStringAsync(HttpRequest request) {
-        return httpClient().sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+    private CompletableFuture<TextResponse> sendStringAsync(HttpRequest request) {
+        return httpClient().sendAsync(request, HttpResponse.BodyHandlers.ofInputStream())
                 .handle((response, error) -> {
                     if (error != null) {
                         Throwable cause = unwrapCause(error);
                         if (cause instanceof InterruptedException) {
-                            Thread.currentThread().interrupt();
                             throw new ApiException("Request interrupted.", cause);
                         }
                         throw new ApiException("Could not reach Minecraft services. Check your connection.", cause);
                     }
                     return response;
-                });
+                })
+                .thenApplyAsync(response -> {
+                    byte[] bytes = readApiResponseBytes(response.body());
+                    return new TextResponse(response.statusCode(), new String(bytes, StandardCharsets.UTF_8));
+                }, ioExecutor());
+    }
+
+    private static byte[] readApiResponseBytes(InputStream stream) {
+        if (stream == null) {
+            return new byte[0];
+        }
+        try (InputStream in = stream) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            long deadlineNanos = System.nanoTime() + REQUEST_TIMEOUT.toNanos();
+            int total = 0;
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                if (System.nanoTime() - deadlineNanos > 0L) {
+                    throw new ApiException("Request to Minecraft services timed out.", -1, false);
+                }
+                total += read;
+                if (total > MAX_API_RESPONSE_BYTES) {
+                    throw new ApiException("Unexpectedly large response from Minecraft services.", -1, false);
+                }
+                out.write(buffer, 0, read);
+            }
+            return out.toByteArray();
+        } catch (ApiException e) {
+            throw e;
+        } catch (IOException e) {
+            throw new ApiException("Could not reach Minecraft services. Check your connection.", e);
+        }
     }
 
     public static boolean isOfflineError(Throwable error) {

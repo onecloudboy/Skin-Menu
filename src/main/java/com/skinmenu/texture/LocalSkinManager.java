@@ -19,30 +19,38 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public final class LocalSkinManager {
     private static final AtomicInteger COUNTER = new AtomicInteger();
+    private static final int MAX_CAPE_DIMENSION = 512;
+
+    private record OverrideState(
+            boolean hasBody,
+            ClientAsset.Texture body,
+            PlayerModelType model,
+            Identifier bodyTextureId,
+            boolean hasCape,
+            ClientAsset.Texture cape,
+            Identifier capeTextureId
+    ) {
+        static final OverrideState EMPTY = new OverrideState(false, null, PlayerModelType.WIDE, null, false, null, null);
+    }
+
+    private record CachedOverride(OverrideState state, PlayerSkin base, PlayerSkin result) {
+    }
 
     private final Map<String, Identifier> registeredTextures = new HashMap<>();
     private final Map<Identifier, int[]> textureSizes = new HashMap<>();
     private final Set<Identifier> pendingReleases = new HashSet<>();
 
-    private volatile boolean hasBodyOverride;
-    private volatile ClientAsset.Texture overrideBody;
-    private volatile PlayerModelType overrideModel;
-    private volatile Identifier activeBodyTextureId;
-
-    private record CachedOverride(PlayerSkin base, PlayerSkin result) {
-    }
-
-    private volatile boolean hasCapeOverride;
-    private volatile ClientAsset.Texture overrideCape;
-    private volatile Identifier activeCapeTextureId;
+    private volatile OverrideState overrideState = OverrideState.EMPTY;
     private volatile CachedOverride lastOverride;
 
     public static NativeImage decodeSkinImage(byte[] pngBytes) throws IOException {
+        SkinImageUtils.validateSkinIhdr(pngBytes);
         NativeImage raw = NativeImage.read(pngBytes);
         return SkinImageUtils.processSkinImage(raw);
     }
 
     public static NativeImage decodeCapeImage(byte[] pngBytes) throws IOException {
+        SkinImageUtils.validatePngIhdr(pngBytes, MAX_CAPE_DIMENSION, MAX_CAPE_DIMENSION);
         return NativeImage.read(pngBytes);
     }
 
@@ -91,8 +99,19 @@ public final class LocalSkinManager {
         );
         int width = image.getWidth();
         int height = image.getHeight();
-        DynamicTexture texture = new DynamicTexture(() -> id.toString(), image);
-        Minecraft.getInstance().getTextureManager().register(id, texture);
+        DynamicTexture texture;
+        try {
+            texture = new DynamicTexture(() -> id.toString(), image);
+        } catch (Throwable t) {
+            image.close();
+            throw t;
+        }
+        try {
+            Minecraft.getInstance().getTextureManager().register(id, texture);
+        } catch (Throwable t) {
+            texture.close();
+            throw t;
+        }
         this.registeredTextures.put(cacheKey, id);
         this.textureSizes.put(id, new int[]{width, height});
         return id;
@@ -104,7 +123,8 @@ public final class LocalSkinManager {
             return;
         }
         // Defer GPU release if this texture is currently driving the in-world local player override.
-        if (id.equals(this.activeBodyTextureId) || id.equals(this.activeCapeTextureId)) {
+        OverrideState state = this.overrideState;
+        if (id.equals(state.bodyTextureId()) || id.equals(state.capeTextureId())) {
             this.pendingReleases.add(id);
             return;
         }
@@ -113,26 +133,40 @@ public final class LocalSkinManager {
     }
 
     public synchronized void applyBodyOverride(ClientAsset.Texture body, PlayerModelType model, Identifier dynamicIdOrNull) {
-        Identifier previous = this.activeBodyTextureId;
-        this.overrideBody = body;
-        this.overrideModel = model != null ? model : PlayerModelType.WIDE;
-        this.activeBodyTextureId = dynamicIdOrNull;
-        this.hasBodyOverride = true;
+        OverrideState current = this.overrideState;
+        Identifier previous = current.bodyTextureId();
+        this.overrideState = new OverrideState(
+                true,
+                body,
+                model != null ? model : PlayerModelType.WIDE,
+                dynamicIdOrNull,
+                current.hasCape(),
+                current.cape(),
+                current.capeTextureId()
+        );
         this.lastOverride = null;
         flushPendingRelease(previous);
     }
 
     public synchronized void applyCapeOverride(ClientAsset.Texture capeOrNull, Identifier dynamicIdOrNull) {
-        Identifier previous = this.activeCapeTextureId;
-        this.overrideCape = capeOrNull;
-        this.activeCapeTextureId = dynamicIdOrNull;
-        this.hasCapeOverride = true;
+        OverrideState current = this.overrideState;
+        Identifier previous = current.capeTextureId();
+        this.overrideState = new OverrideState(
+                current.hasBody(),
+                current.body(),
+                current.model(),
+                current.bodyTextureId(),
+                true,
+                capeOrNull,
+                dynamicIdOrNull
+        );
         this.lastOverride = null;
         flushPendingRelease(previous);
     }
 
     private void flushPendingRelease(Identifier id) {
-        if (id == null || id.equals(this.activeBodyTextureId) || id.equals(this.activeCapeTextureId)) {
+        OverrideState state = this.overrideState;
+        if (id == null || id.equals(state.bodyTextureId()) || id.equals(state.capeTextureId())) {
             return;
         }
         if (this.pendingReleases.remove(id)) {
@@ -142,27 +176,29 @@ public final class LocalSkinManager {
     }
 
     public boolean hasCapeOverride() {
-        return this.hasCapeOverride;
+        return this.overrideState.hasCape();
     }
 
     public boolean hasOverride() {
-        return this.hasBodyOverride || this.hasCapeOverride;
+        OverrideState state = this.overrideState;
+        return state.hasBody() || state.hasCape();
     }
 
     public PlayerSkin applyOverride(PlayerSkin base) {
-        if (!hasOverride() || base == null) {
+        OverrideState state = this.overrideState;
+        if ((!state.hasBody() && !state.hasCape()) || base == null) {
             return base;
         }
         CachedOverride cached = this.lastOverride;
-        if (cached != null && cached.base() == base) {
+        if (cached != null && cached.state() == state && cached.base() == base) {
             return cached.result();
         }
-        ClientAsset.Texture body = this.hasBodyOverride ? this.overrideBody : base.body();
-        PlayerModelType model = this.hasBodyOverride ? this.overrideModel : base.model();
-        ClientAsset.Texture cape = this.hasCapeOverride ? this.overrideCape : base.cape();
-        ClientAsset.Texture elytra = this.hasCapeOverride ? null : base.elytra();
+        ClientAsset.Texture body = state.hasBody() ? state.body() : base.body();
+        PlayerModelType model = state.hasBody() ? state.model() : base.model();
+        ClientAsset.Texture cape = state.hasCape() ? state.cape() : base.cape();
+        ClientAsset.Texture elytra = state.hasCape() ? null : base.elytra();
         PlayerSkin result = PlayerSkin.insecure(body, cape, elytra, model);
-        this.lastOverride = new CachedOverride(base, result);
+        this.lastOverride = new CachedOverride(state, base, result);
         return result;
     }
 

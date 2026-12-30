@@ -25,7 +25,7 @@ abstract class OverlayScreen extends Screen {
     @Override
     protected void repositionElements() {
         if (this.parent != null && (this.parent.width != this.width || this.parent.height != this.height)) {
-            this.parent.resize(this.width, this.height);
+            this.parent.resizeForOverlay(this.width, this.height);
         }
         init();
     }

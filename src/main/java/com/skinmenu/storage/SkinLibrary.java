@@ -8,7 +8,9 @@ import com.skinmenu.texture.SkinImageUtils;
 import java.io.IOException;
 import java.lang.reflect.Type;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -106,7 +108,7 @@ public final class SkinLibrary {
                 continue;
             }
             Path file = resolveSafe(entry.fileName());
-            if (file != null && Files.isRegularFile(file)) {
+            if (file != null && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
                 String variant = "slim".equalsIgnoreCase(entry.variant()) ? "slim" : "classic";
                 String name = (entry.name() == null || entry.name().isBlank()) ? "Skin" : entry.name();
                 String hash = (entry.hash() == null || entry.hash().isBlank()) ? null : entry.hash();
@@ -133,12 +135,12 @@ public final class SkinLibrary {
         boolean updated = false;
         for (SkinEntry item : pending) {
             Path file = resolveSafe(item.fileName());
-            if (file == null || !Files.isRegularFile(file)) {
+            if (file == null || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
                 continue;
             }
             String computed;
             try {
-                computed = SkinImageUtils.computeSkinHash(Files.readAllBytes(file));
+                computed = SkinImageUtils.computeSkinHash(readBoundedFileBytes(file));
             } catch (IOException e) {
                 SkinMenuClient.LOGGER.warn("Failed to compute hash for saved skin {}", item.fileName(), e);
                 continue;
@@ -168,14 +170,10 @@ public final class SkinLibrary {
         if (!this.loaded) {
             load();
         }
-        if (source == null || !Files.isRegularFile(source)) {
+        if (source == null || !Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Selected file does not exist.");
         }
-        long size = Files.size(source);
-        if (size <= 0 || size > MAX_SKIN_FILE_BYTES) {
-            throw new IOException("Skin file must be a PNG under 1 MB.");
-        }
-        byte[] bytes = Files.readAllBytes(source);
+        byte[] bytes = readBoundedFileBytes(source);
         String originalName = source.getFileName().toString();
         String displayName = stripExtension(originalName);
         return saveBytes(bytes, displayName, null, null);
@@ -193,9 +191,7 @@ public final class SkinLibrary {
         if (bytes == null || bytes.length == 0 || bytes.length > MAX_SKIN_FILE_BYTES) {
             throw new IOException("Skin file must be a PNG under 1 MB.");
         }
-        if (!SkinImageUtils.hasPngHeader(bytes)) {
-            throw new IOException("File is not a valid PNG image.");
-        }
+        SkinImageUtils.validateSkinIhdr(bytes);
 
         String detectedVariant;
         String hash;
@@ -203,9 +199,9 @@ public final class SkinLibrary {
         try {
             SkinImageUtils.validateSkinDimensions(raw);
             detectedVariant = SkinImageUtils.detectModelVariant(raw);
-        } catch (IOException e) {
+        } catch (Throwable t) {
             raw.close();
-            throw e;
+            throw t;
         }
         try (NativeImage processed = SkinImageUtils.processSkinImage(raw)) {
             hash = SkinImageUtils.computeSkinHash(processed);
@@ -236,8 +232,8 @@ public final class SkinLibrary {
             if (target == null) {
                 throw new IOException("Could not create safe destination path.");
             }
-        } while (Files.exists(target));
-        Files.write(target, bytes);
+        } while (Files.exists(target, LinkOption.NOFOLLOW_LINKS));
+        Files.write(target, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
 
         SkinEntry entry = new SkinEntry(id, cleanedName, targetFileName, variant, System.currentTimeMillis(), hash, normalizedUrl);
         this.entries.add(0, entry);
@@ -359,8 +355,16 @@ public final class SkinLibrary {
 
     public synchronized byte[] readPngBytes(SkinEntry entry) throws IOException {
         Path file = resolveSafe(entry.fileName());
-        if (file == null || !Files.isRegularFile(file)) {
+        if (file == null || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Saved skin file is missing.");
+        }
+        return readBoundedFileBytes(file);
+    }
+
+    private static byte[] readBoundedFileBytes(Path file) throws IOException {
+        long size = Files.size(file);
+        if (size <= 0 || size > MAX_SKIN_FILE_BYTES) {
+            throw new IOException("Skin file must be a PNG under 1 MB.");
         }
         return Files.readAllBytes(file);
     }
@@ -374,6 +378,20 @@ public final class SkinLibrary {
         if (!resolved.startsWith(base) || resolved.equals(base)) {
             return null;
         }
+        if (Files.isSymbolicLink(resolved)) {
+            return null;
+        }
+        if (Files.exists(base, LinkOption.NOFOLLOW_LINKS) && Files.exists(resolved, LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                Path realBase = base.toRealPath();
+                Path realResolved = resolved.toRealPath();
+                if (!realResolved.startsWith(realBase) || realResolved.equals(realBase)) {
+                    return null;
+                }
+            } catch (IOException e) {
+                return null;
+            }
+        }
         return resolved;
     }
 
@@ -381,8 +399,14 @@ public final class SkinLibrary {
         if (fileName == null || fileName.isBlank()) {
             return false;
         }
-        if (fileName.contains("/") || fileName.contains("\\") || fileName.contains("..")) {
+        if (fileName.contains("/") || fileName.contains("\\") || fileName.contains("..") || fileName.contains(":")) {
             return false;
+        }
+        for (int i = 0; i < fileName.length(); i++) {
+            char ch = fileName.charAt(i);
+            if (ch < 0x20 || ch == 0x7F) {
+                return false;
+            }
         }
         return fileName.toLowerCase(Locale.ROOT).endsWith(".png");
     }

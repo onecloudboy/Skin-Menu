@@ -217,8 +217,10 @@ final class ImportSkinScreen extends OverlayScreen {
                     return;
                 }
 
-                this.minecraft.gui.setScreen(this.parent);
-                this.parent.onExternalSkinImported(result.entry(), result.pngBytes());
+                if (!this.closed) {
+                    this.minecraft.gui.setScreen(this.parent);
+                    this.parent.onExternalSkinImported(result.entry(), result.pngBytes());
+                }
             });
         });
     }

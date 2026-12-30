@@ -2,6 +2,7 @@ package com.skinmenu.gui;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import com.skinmenu.SkinMenuClient;
+import com.skinmenu.texture.SkinImageUtils;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.resources.Identifier;
@@ -27,6 +28,7 @@ final class PreviewIcons {
     private static final int ELYTRA_ICON_SIZE = 12;
     private static final int MAX_ELYTRA_TEXTURE_BYTES = 1024 * 1024;
     private static final int MAX_BUTTON_TEXTURE_BYTES = 1024 * 1024;
+    private static final int MAX_RESOURCE_ICON_DIMENSION = 1024;
     private static final int DEFAULT_BUTTON_BORDER_COLOR = 0xFF000000;
 
     private static boolean bundledLoaded;
@@ -109,6 +111,15 @@ final class PreviewIcons {
         }
 
         if (cachedButtonBytes != null && Arrays.equals(rawBytes, cachedButtonBytes)) {
+            return cachedButtonBorderColor;
+        }
+
+        try {
+            SkinImageUtils.validatePngIhdr(rawBytes, MAX_RESOURCE_ICON_DIMENSION, MAX_RESOURCE_ICON_DIMENSION);
+        } catch (IOException e) {
+            SkinMenuClient.LOGGER.warn("Skipping invalid button sprite texture: {}", e.getMessage());
+            cachedButtonBytes = null;
+            cachedButtonBorderColor = DEFAULT_BUTTON_BORDER_COLOR;
             return cachedButtonBorderColor;
         }
 
@@ -197,6 +208,7 @@ final class PreviewIcons {
         Optional<Resource> resource = Minecraft.getInstance().getResourceManager().getResource(ELYTRA_ITEM_TEXTURE);
         if (resource.isEmpty()) {
             SkinMenuClient.LOGGER.warn("Missing built-in elytra item texture: {}", ELYTRA_ITEM_TEXTURE);
+            clearElytraSilhouette();
             return;
         }
 
@@ -205,10 +217,12 @@ final class PreviewIcons {
             rawBytes = stream.readNBytes(MAX_ELYTRA_TEXTURE_BYTES + 1);
         } catch (IOException e) {
             SkinMenuClient.LOGGER.warn("Failed to read built-in elytra item texture", e);
+            clearElytraSilhouette();
             return;
         }
         if (rawBytes.length > MAX_ELYTRA_TEXTURE_BYTES) {
             SkinMenuClient.LOGGER.warn("Skipping oversized built-in elytra item texture ({} bytes+)", MAX_ELYTRA_TEXTURE_BYTES);
+            clearElytraSilhouette();
             return;
         }
 
@@ -216,18 +230,47 @@ final class PreviewIcons {
             return;
         }
 
+        try {
+            SkinImageUtils.validatePngIhdr(rawBytes, MAX_RESOURCE_ICON_DIMENSION, MAX_RESOURCE_ICON_DIMENSION);
+        } catch (IOException e) {
+            SkinMenuClient.LOGGER.warn("Skipping invalid built-in elytra item texture: {}", e.getMessage());
+            clearElytraSilhouette();
+            return;
+        }
+
         try (NativeImage source = NativeImage.read(rawBytes)) {
             NativeImage silhouette = downsampleToWhiteSilhouette(source, ELYTRA_ICON_SIZE, ELYTRA_ICON_SIZE);
             if (silhouette == null) {
                 SkinMenuClient.LOGGER.warn("Skipping empty built-in elytra item texture");
+                clearElytraSilhouette();
                 return;
             }
-            DynamicTexture texture = new DynamicTexture(() -> ELYTRA_SILHOUETTE_ID.toString(), silhouette);
-            Minecraft.getInstance().getTextureManager().register(ELYTRA_SILHOUETTE_ID, texture);
+            DynamicTexture texture;
+            try {
+                texture = new DynamicTexture(() -> ELYTRA_SILHOUETTE_ID.toString(), silhouette);
+            } catch (Throwable t) {
+                silhouette.close();
+                throw t;
+            }
+            try {
+                Minecraft.getInstance().getTextureManager().register(ELYTRA_SILHOUETTE_ID, texture);
+            } catch (Throwable t) {
+                texture.close();
+                throw t;
+            }
             cachedElytraBytes = rawBytes;
             elytraAvailable = true;
         } catch (IOException e) {
             SkinMenuClient.LOGGER.warn("Failed to decode built-in elytra item texture", e);
+            clearElytraSilhouette();
+        }
+    }
+
+    private static void clearElytraSilhouette() {
+        cachedElytraBytes = null;
+        if (elytraAvailable) {
+            elytraAvailable = false;
+            Minecraft.getInstance().getTextureManager().release(ELYTRA_SILHOUETTE_ID);
         }
     }
 

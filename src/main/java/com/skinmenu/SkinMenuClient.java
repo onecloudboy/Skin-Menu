@@ -222,18 +222,23 @@ public final class SkinMenuClient implements ClientModInitializer {
             MinecraftServicesClient services = services();
             if (services.hasValidToken()) {
                 services.fetchProfile().whenComplete((profile, error) -> {
-                    if (error == null && profile != null) {
-                        applyFetchedProfile(revision, profile).whenComplete((unused, cacheError) -> {
-                            if (cacheError != null) {
-                                LOGGER.debug("Background skin cache update failed", cacheError);
+                    try {
+                        if (error == null && profile != null) {
+                            applyFetchedProfile(revision, profile).whenComplete((unused, cacheError) -> {
+                                if (cacheError != null) {
+                                    LOGGER.debug("Background skin cache update failed", cacheError);
+                                }
+                                CAPTURE_IN_FLIGHT.set(false);
+                            });
+                        } else {
+                            if (error != null) {
+                                LOGGER.debug("Profile capture failed, falling back to SkinManager", error);
                             }
-                            CAPTURE_IN_FLIGHT.set(false);
-                        });
-                    } else {
-                        if (error != null) {
-                            LOGGER.debug("Profile capture failed, falling back to SkinManager", error);
+                            captureFromSkinManager(revision);
                         }
-                        captureFromSkinManager(revision);
+                    } catch (Throwable t) {
+                        LOGGER.debug("Background profile capture callback failed", t);
+                        CAPTURE_IN_FLIGHT.set(false);
                     }
                 });
             } else {
