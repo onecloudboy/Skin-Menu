@@ -18,6 +18,7 @@ final class PreviewIcons {
     private static final Identifier PAUSE_ID = Identifier.fromNamespaceAndPath(SkinMenuClient.MOD_ID, "gui/preview_pause");
     private static final Identifier FLIP_ID = Identifier.fromNamespaceAndPath(SkinMenuClient.MOD_ID, "gui/preview_flip");
     private static final Identifier USER_ID = Identifier.fromNamespaceAndPath(SkinMenuClient.MOD_ID, "gui/preview_user");
+    private static final Identifier BUTTON_ICON_ID = Identifier.fromNamespaceAndPath(SkinMenuClient.MOD_ID, "gui/skin_customization_icon");
     private static final Identifier ELYTRA_SILHOUETTE_ID = Identifier.fromNamespaceAndPath(SkinMenuClient.MOD_ID, "gui/preview_elytra");
 
     private static final int ELYTRA_ICON_SIZE = 12;
@@ -28,6 +29,8 @@ final class PreviewIcons {
     private static boolean pauseAvailable;
     private static boolean flipAvailable;
     private static boolean userAvailable;
+    private static boolean buttonIconLoaded;
+    private static boolean buttonIconAvailable;
 
     private static boolean elytraAvailable;
     private static byte[] cachedElytraBytes;
@@ -64,6 +67,14 @@ final class PreviewIcons {
 
     static Identifier userIcon() {
         return userAvailable ? USER_ID : null;
+    }
+
+    static Identifier buttonIcon() {
+        if (!buttonIconLoaded) {
+            buttonIconLoaded = true;
+            buttonIconAvailable = registerBundledIcon(BUTTON_ICON_ID, "skin_customization_icon.png");
+        }
+        return buttonIconAvailable ? BUTTON_ICON_ID : null;
     }
 
     static Identifier elytraIcon() {
