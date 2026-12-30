@@ -10,10 +10,13 @@ import net.minecraft.server.packs.resources.Resource;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 
 final class PreviewIcons {
     private static final Identifier ELYTRA_ITEM_TEXTURE = Identifier.withDefaultNamespace("textures/item/elytra.png");
+    private static final Identifier BUTTON_SPRITE_TEXTURE = Identifier.withDefaultNamespace("textures/gui/sprites/widget/button.png");
     private static final Identifier PLAY_ID = Identifier.fromNamespaceAndPath(SkinMenuClient.MOD_ID, "gui/preview_play");
     private static final Identifier PAUSE_ID = Identifier.fromNamespaceAndPath(SkinMenuClient.MOD_ID, "gui/preview_pause");
     private static final Identifier FLIP_ID = Identifier.fromNamespaceAndPath(SkinMenuClient.MOD_ID, "gui/preview_flip");
@@ -23,6 +26,8 @@ final class PreviewIcons {
 
     private static final int ELYTRA_ICON_SIZE = 12;
     private static final int MAX_ELYTRA_TEXTURE_BYTES = 1024 * 1024;
+    private static final int MAX_BUTTON_TEXTURE_BYTES = 1024 * 1024;
+    private static final int DEFAULT_BUTTON_BORDER_COLOR = 0xFF000000;
 
     private static boolean bundledLoaded;
     private static boolean playAvailable;
@@ -34,6 +39,8 @@ final class PreviewIcons {
 
     private static boolean elytraAvailable;
     private static byte[] cachedElytraBytes;
+    private static byte[] cachedButtonBytes;
+    private static int cachedButtonBorderColor = DEFAULT_BUTTON_BORDER_COLOR;
 
     private PreviewIcons() {
     }
@@ -75,6 +82,94 @@ final class PreviewIcons {
             buttonIconAvailable = registerBundledIcon(BUTTON_ICON_ID, "skin_customization_icon.png");
         }
         return buttonIconAvailable ? BUTTON_ICON_ID : null;
+    }
+
+    static int refreshButtonBorderColor() {
+        Optional<Resource> resource = Minecraft.getInstance().getResourceManager().getResource(BUTTON_SPRITE_TEXTURE);
+        if (resource.isEmpty()) {
+            cachedButtonBytes = null;
+            cachedButtonBorderColor = DEFAULT_BUTTON_BORDER_COLOR;
+            return cachedButtonBorderColor;
+        }
+
+        byte[] rawBytes;
+        try (InputStream stream = resource.get().open()) {
+            rawBytes = stream.readNBytes(MAX_BUTTON_TEXTURE_BYTES + 1);
+        } catch (IOException e) {
+            SkinMenuClient.LOGGER.warn("Failed to read button sprite texture", e);
+            cachedButtonBytes = null;
+            cachedButtonBorderColor = DEFAULT_BUTTON_BORDER_COLOR;
+            return cachedButtonBorderColor;
+        }
+        if (rawBytes.length > MAX_BUTTON_TEXTURE_BYTES) {
+            SkinMenuClient.LOGGER.warn("Skipping oversized button sprite texture ({} bytes+)", MAX_BUTTON_TEXTURE_BYTES);
+            cachedButtonBytes = null;
+            cachedButtonBorderColor = DEFAULT_BUTTON_BORDER_COLOR;
+            return cachedButtonBorderColor;
+        }
+
+        if (cachedButtonBytes != null && Arrays.equals(rawBytes, cachedButtonBytes)) {
+            return cachedButtonBorderColor;
+        }
+
+        try (NativeImage image = NativeImage.read(rawBytes)) {
+            cachedButtonBorderColor = sampleEdgeBorderColor(image);
+            cachedButtonBytes = rawBytes;
+        } catch (IOException e) {
+            SkinMenuClient.LOGGER.warn("Failed to decode button sprite texture", e);
+            cachedButtonBytes = null;
+            cachedButtonBorderColor = DEFAULT_BUTTON_BORDER_COLOR;
+        }
+        return cachedButtonBorderColor;
+    }
+
+    private static int sampleEdgeBorderColor(NativeImage image) {
+        int w = image.getWidth();
+        int h = image.getHeight();
+        if (w < 3 || h < 3) {
+            return DEFAULT_BUTTON_BORDER_COLOR;
+        }
+        Map<Integer, Integer> counts = new HashMap<>();
+        int bestColor = DEFAULT_BUTTON_BORDER_COLOR;
+        int bestCount = 0;
+
+        for (int x = 1; x < w - 1; x++) {
+            int top = image.getPixel(x, 0);
+            if ((top >>> 24) == 0xFF) {
+                int c = counts.merge(top, 1, Integer::sum);
+                if (c > bestCount) {
+                    bestCount = c;
+                    bestColor = top;
+                }
+            }
+            int bottom = image.getPixel(x, h - 1);
+            if ((bottom >>> 24) == 0xFF) {
+                int c = counts.merge(bottom, 1, Integer::sum);
+                if (c > bestCount) {
+                    bestCount = c;
+                    bestColor = bottom;
+                }
+            }
+        }
+        for (int y = 1; y < h - 1; y++) {
+            int left = image.getPixel(0, y);
+            if ((left >>> 24) == 0xFF) {
+                int c = counts.merge(left, 1, Integer::sum);
+                if (c > bestCount) {
+                    bestCount = c;
+                    bestColor = left;
+                }
+            }
+            int right = image.getPixel(w - 1, y);
+            if ((right >>> 24) == 0xFF) {
+                int c = counts.merge(right, 1, Integer::sum);
+                if (c > bestCount) {
+                    bestCount = c;
+                    bestColor = right;
+                }
+            }
+        }
+        return bestCount > 0 ? bestColor : DEFAULT_BUTTON_BORDER_COLOR;
     }
 
     static Identifier elytraIcon() {
