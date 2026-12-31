@@ -35,29 +35,21 @@ public final class SkinImageUtils {
      * Requires at least 24 bytes starting with the PNG signature and an IHDR chunk.
      */
     public static int[] validatePngIhdr(byte[] bytes, int maxWidth, int maxHeight) throws IOException {
-        if (!hasPngHeader(bytes)) {
-            throw new IOException("File is not a valid PNG image.");
+        long[] dims = readPngIhdrDimensions(bytes);
+        if (dims[0] < 1 || dims[1] < 1 || dims[0] > maxWidth || dims[1] > maxHeight) {
+            throw new IOException("PNG dimensions exceed allowed limit (" + dims[0] + "x" + dims[1] + ").");
         }
-        if (bytes.length < PNG_IHDR_MIN_BYTES) {
-            throw new IOException("PNG file is truncated or missing IHDR header.");
-        }
-        long chunkLength = readUnsignedInt(bytes, 8);
-        if (chunkLength != PNG_IHDR_LENGTH
-                || bytes[12] != 'I'
-                || bytes[13] != 'H'
-                || bytes[14] != 'D'
-                || bytes[15] != 'R') {
-            throw new IOException("PNG file has an invalid IHDR header.");
-        }
-        long width = readUnsignedInt(bytes, 16);
-        long height = readUnsignedInt(bytes, 20);
-        if (width < 1 || height < 1 || width > maxWidth || height > maxHeight) {
-            throw new IOException("PNG dimensions exceed allowed limit (" + width + "x" + height + ").");
-        }
-        return new int[]{(int) width, (int) height};
+        return new int[]{(int) dims[0], (int) dims[1]};
     }
 
     public static void validateSkinIhdr(byte[] bytes) throws IOException {
+        long[] dims = readPngIhdrDimensions(bytes);
+        if (dims[0] != 64 || (dims[1] != 64 && dims[1] != 32)) {
+            throw new IOException("Skin must be 64x64 or 64x32 PNG (got " + dims[0] + "x" + dims[1] + ").");
+        }
+    }
+
+    private static long[] readPngIhdrDimensions(byte[] bytes) throws IOException {
         if (!hasPngHeader(bytes)) {
             throw new IOException("File is not a valid PNG image.");
         }
@@ -72,11 +64,7 @@ public final class SkinImageUtils {
                 || bytes[15] != 'R') {
             throw new IOException("PNG file has an invalid IHDR header.");
         }
-        long width = readUnsignedInt(bytes, 16);
-        long height = readUnsignedInt(bytes, 20);
-        if (width != 64 || (height != 64 && height != 32)) {
-            throw new IOException("Skin must be 64x64 or 64x32 PNG (got " + width + "x" + height + ").");
-        }
+        return new long[]{readUnsignedInt(bytes, 16), readUnsignedInt(bytes, 20)};
     }
 
     private static long readUnsignedInt(byte[] bytes, int offset) {

@@ -192,7 +192,6 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
 
     private final SkinPreviewWidget.State previewState = new SkinPreviewWidget.State();
 
-    // Layout bounds
     private int leftX;
     private int previewW;
     private int rightX;
@@ -216,7 +215,6 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     private int accountBoxY;
     private int accountBoxW;
 
-    // Widgets
     private SkinPreviewWidget previewWidget;
     private final List<PreviewIconButton> previewOverlayButtons = new ArrayList<>();
     private PreviewIconButton animationButton;
@@ -387,7 +385,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 Component.translatable("skinmenu.account.refresh"),
                 () -> loadProfile(true)
         ));
-        this.refreshButton.setIcon(PreviewIcons.refreshIcon(), 12, 12, COLOR_WHITE);
+        this.refreshButton.setIcon(PreviewIcons.flipIcon(), 12, 12, COLOR_WHITE);
         this.refreshButton.setTooltip(Tooltip.create(Component.translatable("skinmenu.account.refresh.tooltip")));
         updateFooterLayout();
 

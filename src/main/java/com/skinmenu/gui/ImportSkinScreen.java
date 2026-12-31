@@ -41,7 +41,6 @@ final class ImportSkinScreen extends OverlayScreen {
     private Button submitButton;
     private Button backButton;
 
-    // Card bounds and label positions
     private int cardX;
     private int cardY;
     private int cardW;

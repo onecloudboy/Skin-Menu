@@ -1,5 +1,6 @@
 package com.skinmenu;
 
+import com.mojang.authlib.GameProfile;
 import com.skinmenu.api.MinecraftServicesClient;
 import com.skinmenu.api.ProfileData;
 import com.skinmenu.storage.SkinCache;
@@ -23,6 +24,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -186,7 +188,6 @@ public final class SkinMenuClient implements ClientModInitializer {
 
     /**
      * Applies a fetched /minecraft/profile snapshot only if no newer local change superseded it.
-     * Returns the normalized active skin URL (or null if the account has no custom skin), or empty optional-like null via revision check.
      */
     public static CompletableFuture<RecordResult> applyFetchedProfile(long expectedRevision, ProfileData data) {
         String normalizedUrl = data.activeSkin() != null ? SkinCache.normalizeTextureUrl(data.activeSkin().url()) : null;
@@ -269,47 +270,7 @@ public final class SkinMenuClient implements ClientModInitializer {
                 return;
             }
             try {
-                minecraft.execute(() -> {
-                    try {
-                        if (minecraft.getSkinManager() == null || STATE_REVISION.get() != expectedRevision || activeAccountSkinUrl != null) {
-                            CAPTURE_IN_FLIGHT.set(false);
-                            return;
-                        }
-                        minecraft.getSkinManager().get(profile).whenComplete((optSkin, error) -> {
-                            try {
-                                if (error == null && optSkin != null && optSkin.isPresent()
-                                        && STATE_REVISION.get() == expectedRevision && activeAccountSkinUrl == null) {
-                                    PlayerSkin skin = optSkin.get();
-                                    if (skin.body() instanceof ClientAsset.DownloadedTexture downloaded) {
-                                        String normalized = SkinCache.normalizeTextureUrl(downloaded.url());
-                                        if (normalized != null) {
-                                            boolean accepted;
-                                            synchronized (STATE_LOCK) {
-                                                accepted = STATE_REVISION.get() == expectedRevision && activeAccountSkinUrl == null;
-                                                if (accepted) {
-                                                    activeAccountSkinUrl = normalized;
-                                                }
-                                            }
-                                            if (accepted) {
-                                                String variant = skin.model() == PlayerModelType.SLIM ? "slim" : "classic";
-                                                cache().recordAsync(normalized, variant, library(), services())
-                                                        .whenComplete((unused, cacheError) -> CAPTURE_IN_FLIGHT.set(false));
-                                                return;
-                                            }
-                                        }
-                                    }
-                                }
-                                CAPTURE_IN_FLIGHT.set(false);
-                            } catch (Throwable t) {
-                                LOGGER.debug("Failed processing SkinManager capture result", t);
-                                CAPTURE_IN_FLIGHT.set(false);
-                            }
-                        });
-                    } catch (Throwable t) {
-                        LOGGER.debug("Failed querying SkinManager for capture", t);
-                        CAPTURE_IN_FLIGHT.set(false);
-                    }
-                });
+                minecraft.execute(() -> resolveSkinManagerTexture(minecraft, profile, expectedRevision));
             } catch (Throwable t) {
                 LOGGER.debug("Failed scheduling SkinManager capture on render thread", t);
                 CAPTURE_IN_FLIGHT.set(false);
@@ -318,5 +279,51 @@ public final class SkinMenuClient implements ClientModInitializer {
             CAPTURE_IN_FLIGHT.set(false);
             return null;
         });
+    }
+
+    private static void resolveSkinManagerTexture(Minecraft minecraft, GameProfile profile, long expectedRevision) {
+        try {
+            if (minecraft.getSkinManager() == null || STATE_REVISION.get() != expectedRevision || activeAccountSkinUrl != null) {
+                CAPTURE_IN_FLIGHT.set(false);
+                return;
+            }
+            minecraft.getSkinManager().get(profile).whenComplete((optSkin, error) ->
+                    handleCapturedSkin(optSkin, error, expectedRevision));
+        } catch (Throwable t) {
+            LOGGER.debug("Failed querying SkinManager for capture", t);
+            CAPTURE_IN_FLIGHT.set(false);
+        }
+    }
+
+    private static void handleCapturedSkin(Optional<PlayerSkin> optSkin, Throwable error, long expectedRevision) {
+        try {
+            if (error == null && optSkin != null && optSkin.isPresent()
+                    && STATE_REVISION.get() == expectedRevision && activeAccountSkinUrl == null) {
+                PlayerSkin skin = optSkin.get();
+                if (skin.body() instanceof ClientAsset.DownloadedTexture downloaded) {
+                    String normalized = SkinCache.normalizeTextureUrl(downloaded.url());
+                    if (normalized != null && trySetActiveAccountSkinUrl(expectedRevision, normalized)) {
+                        String variant = skin.model() == PlayerModelType.SLIM ? "slim" : "classic";
+                        cache().recordAsync(normalized, variant, library(), services())
+                                .whenComplete((unused, cacheError) -> CAPTURE_IN_FLIGHT.set(false));
+                        return;
+                    }
+                }
+            }
+            CAPTURE_IN_FLIGHT.set(false);
+        } catch (Throwable t) {
+            LOGGER.debug("Failed processing SkinManager capture result", t);
+            CAPTURE_IN_FLIGHT.set(false);
+        }
+    }
+
+    private static boolean trySetActiveAccountSkinUrl(long expectedRevision, String normalizedUrl) {
+        synchronized (STATE_LOCK) {
+            if (STATE_REVISION.get() != expectedRevision || activeAccountSkinUrl != null) {
+                return false;
+            }
+            activeAccountSkinUrl = normalizedUrl;
+            return true;
+        }
     }
 }

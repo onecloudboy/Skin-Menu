@@ -26,10 +26,10 @@ final class PreviewIcons {
     private static final Identifier ELYTRA_SILHOUETTE_ID = Identifier.fromNamespaceAndPath(SkinMenuClient.MOD_ID, "gui/preview_elytra");
 
     private static final int ELYTRA_ICON_SIZE = 12;
-    private static final int MAX_ELYTRA_TEXTURE_BYTES = 1024 * 1024;
-    private static final int MAX_BUTTON_TEXTURE_BYTES = 1024 * 1024;
+    private static final int MAX_RESOURCE_ICON_BYTES = 1024 * 1024;
     private static final int MAX_RESOURCE_ICON_DIMENSION = 1024;
     private static final int DEFAULT_BUTTON_BORDER_COLOR = 0xFF000000;
+    private static final byte[] CACHE_HIT = new byte[0];
 
     private static boolean bundledLoaded;
     private static boolean playAvailable;
@@ -70,10 +70,6 @@ final class PreviewIcons {
         return flipAvailable ? FLIP_ID : null;
     }
 
-    static Identifier refreshIcon() {
-        return flipIcon();
-    }
-
     static Identifier userIcon() {
         return userAvailable ? USER_ID : null;
     }
@@ -87,37 +83,16 @@ final class PreviewIcons {
     }
 
     static int refreshButtonBorderColor() {
-        Optional<Resource> resource = Minecraft.getInstance().getResourceManager().getResource(BUTTON_SPRITE_TEXTURE);
-        if (resource.isEmpty()) {
-            cachedButtonBytes = null;
-            cachedButtonBorderColor = DEFAULT_BUTTON_BORDER_COLOR;
+        byte[] rawBytes = readValidatedPackTexture(
+                BUTTON_SPRITE_TEXTURE,
+                "button sprite texture",
+                cachedButtonBytes,
+                cachedButtonBytes != null
+        );
+        if (rawBytes == CACHE_HIT) {
             return cachedButtonBorderColor;
         }
-
-        byte[] rawBytes;
-        try (InputStream stream = resource.get().open()) {
-            rawBytes = stream.readNBytes(MAX_BUTTON_TEXTURE_BYTES + 1);
-        } catch (IOException e) {
-            SkinMenuClient.LOGGER.warn("Failed to read button sprite texture", e);
-            cachedButtonBytes = null;
-            cachedButtonBorderColor = DEFAULT_BUTTON_BORDER_COLOR;
-            return cachedButtonBorderColor;
-        }
-        if (rawBytes.length > MAX_BUTTON_TEXTURE_BYTES) {
-            SkinMenuClient.LOGGER.warn("Skipping oversized button sprite texture ({} bytes+)", MAX_BUTTON_TEXTURE_BYTES);
-            cachedButtonBytes = null;
-            cachedButtonBorderColor = DEFAULT_BUTTON_BORDER_COLOR;
-            return cachedButtonBorderColor;
-        }
-
-        if (cachedButtonBytes != null && Arrays.equals(rawBytes, cachedButtonBytes)) {
-            return cachedButtonBorderColor;
-        }
-
-        try {
-            SkinImageUtils.validatePngIhdr(rawBytes, MAX_RESOURCE_ICON_DIMENSION, MAX_RESOURCE_ICON_DIMENSION);
-        } catch (IOException e) {
-            SkinMenuClient.LOGGER.warn("Skipping invalid button sprite texture: {}", e.getMessage());
+        if (rawBytes == null) {
             cachedButtonBytes = null;
             cachedButtonBorderColor = DEFAULT_BUTTON_BORDER_COLOR;
             return cachedButtonBorderColor;
@@ -140,47 +115,69 @@ final class PreviewIcons {
         if (w < 3 || h < 3) {
             return DEFAULT_BUTTON_BORDER_COLOR;
         }
-        Map<Integer, Integer> counts = new HashMap<>();
-        int bestColor = DEFAULT_BUTTON_BORDER_COLOR;
-        int bestCount = 0;
-
+        EdgeColorCounter counter = new EdgeColorCounter();
         for (int x = 1; x < w - 1; x++) {
-            int top = image.getPixel(x, 0);
-            if ((top >>> 24) == 0xFF) {
-                int c = counts.merge(top, 1, Integer::sum);
-                if (c > bestCount) {
-                    bestCount = c;
-                    bestColor = top;
-                }
-            }
-            int bottom = image.getPixel(x, h - 1);
-            if ((bottom >>> 24) == 0xFF) {
-                int c = counts.merge(bottom, 1, Integer::sum);
-                if (c > bestCount) {
-                    bestCount = c;
-                    bestColor = bottom;
-                }
-            }
+            counter.record(image.getPixel(x, 0));
+            counter.record(image.getPixel(x, h - 1));
         }
         for (int y = 1; y < h - 1; y++) {
-            int left = image.getPixel(0, y);
-            if ((left >>> 24) == 0xFF) {
-                int c = counts.merge(left, 1, Integer::sum);
-                if (c > bestCount) {
-                    bestCount = c;
-                    bestColor = left;
-                }
+            counter.record(image.getPixel(0, y));
+            counter.record(image.getPixel(w - 1, y));
+        }
+        return counter.bestCount > 0 ? counter.bestColor : DEFAULT_BUTTON_BORDER_COLOR;
+    }
+
+    private static final class EdgeColorCounter {
+        private final Map<Integer, Integer> counts = new HashMap<>();
+        private int bestColor = DEFAULT_BUTTON_BORDER_COLOR;
+        private int bestCount;
+
+        private void record(int pixel) {
+            if ((pixel >>> 24) != 0xFF) {
+                return;
             }
-            int right = image.getPixel(w - 1, y);
-            if ((right >>> 24) == 0xFF) {
-                int c = counts.merge(right, 1, Integer::sum);
-                if (c > bestCount) {
-                    bestCount = c;
-                    bestColor = right;
-                }
+            int count = this.counts.merge(pixel, 1, Integer::sum);
+            if (count > this.bestCount) {
+                this.bestCount = count;
+                this.bestColor = pixel;
             }
         }
-        return bestCount > 0 ? bestColor : DEFAULT_BUTTON_BORDER_COLOR;
+    }
+
+    private static byte[] readValidatedPackTexture(
+            Identifier textureId,
+            String label,
+            byte[] cachedBytes,
+            boolean allowCacheHit
+    ) {
+        Optional<Resource> resource = Minecraft.getInstance().getResourceManager().getResource(textureId);
+        if (resource.isEmpty()) {
+            SkinMenuClient.LOGGER.warn("Missing {}: {}", label, textureId);
+            return null;
+        }
+
+        byte[] rawBytes;
+        try (InputStream stream = resource.get().open()) {
+            rawBytes = stream.readNBytes(MAX_RESOURCE_ICON_BYTES + 1);
+        } catch (IOException e) {
+            SkinMenuClient.LOGGER.warn("Failed to read {}", label, e);
+            return null;
+        }
+        if (rawBytes.length > MAX_RESOURCE_ICON_BYTES) {
+            SkinMenuClient.LOGGER.warn("Skipping oversized {} ({} bytes+)", label, MAX_RESOURCE_ICON_BYTES);
+            return null;
+        }
+        if (allowCacheHit && Arrays.equals(rawBytes, cachedBytes)) {
+            return CACHE_HIT;
+        }
+
+        try {
+            SkinImageUtils.validatePngIhdr(rawBytes, MAX_RESOURCE_ICON_DIMENSION, MAX_RESOURCE_ICON_DIMENSION);
+        } catch (IOException e) {
+            SkinMenuClient.LOGGER.warn("Skipping invalid {}: {}", label, e.getMessage());
+            return null;
+        }
+        return rawBytes;
     }
 
     static Identifier elytraIcon() {
@@ -205,35 +202,16 @@ final class PreviewIcons {
     }
 
     private static void refreshElytraSilhouette() {
-        Optional<Resource> resource = Minecraft.getInstance().getResourceManager().getResource(ELYTRA_ITEM_TEXTURE);
-        if (resource.isEmpty()) {
-            SkinMenuClient.LOGGER.warn("Missing built-in elytra item texture: {}", ELYTRA_ITEM_TEXTURE);
-            clearElytraSilhouette();
+        byte[] rawBytes = readValidatedPackTexture(
+                ELYTRA_ITEM_TEXTURE,
+                "built-in elytra item texture",
+                cachedElytraBytes,
+                elytraAvailable
+        );
+        if (rawBytes == CACHE_HIT) {
             return;
         }
-
-        byte[] rawBytes;
-        try (InputStream stream = resource.get().open()) {
-            rawBytes = stream.readNBytes(MAX_ELYTRA_TEXTURE_BYTES + 1);
-        } catch (IOException e) {
-            SkinMenuClient.LOGGER.warn("Failed to read built-in elytra item texture", e);
-            clearElytraSilhouette();
-            return;
-        }
-        if (rawBytes.length > MAX_ELYTRA_TEXTURE_BYTES) {
-            SkinMenuClient.LOGGER.warn("Skipping oversized built-in elytra item texture ({} bytes+)", MAX_ELYTRA_TEXTURE_BYTES);
-            clearElytraSilhouette();
-            return;
-        }
-
-        if (elytraAvailable && Arrays.equals(rawBytes, cachedElytraBytes)) {
-            return;
-        }
-
-        try {
-            SkinImageUtils.validatePngIhdr(rawBytes, MAX_RESOURCE_ICON_DIMENSION, MAX_RESOURCE_ICON_DIMENSION);
-        } catch (IOException e) {
-            SkinMenuClient.LOGGER.warn("Skipping invalid built-in elytra item texture: {}", e.getMessage());
+        if (rawBytes == null) {
             clearElytraSilhouette();
             return;
         }

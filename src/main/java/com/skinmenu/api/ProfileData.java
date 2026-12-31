@@ -43,18 +43,15 @@ public record ProfileData(
     }
 
     public static final class ApiException extends RuntimeException {
-        private final int statusCode;
         private final boolean unauthorized;
 
-        public ApiException(String message, int statusCode, boolean unauthorized) {
+        public ApiException(String message, boolean unauthorized) {
             super(message);
-            this.statusCode = statusCode;
             this.unauthorized = unauthorized;
         }
 
         public ApiException(String message, Throwable cause) {
             super(message, cause);
-            this.statusCode = -1;
             this.unauthorized = false;
         }
 

@@ -157,7 +157,7 @@ public final class MinecraftServicesClient {
     private String requireToken() {
         String token = currentToken();
         if (token == null || token.isBlank() || "0".equals(token)) {
-            throw new ApiException("Offline session: sign in via launcher to sync with your account.", 401, true);
+            throw new ApiException("Offline session: sign in via launcher to sync with your account.", true);
         }
         return token;
     }
@@ -246,7 +246,7 @@ public final class MinecraftServicesClient {
         String username = rawUsername == null ? "" : rawUsername.trim();
         if (!USERNAME_PATTERN.matcher(username).matches()) {
             return CompletableFuture.failedFuture(
-                    new ApiException("Enter a valid Minecraft username (1-16 letters, numbers, or _).", -1, false)
+                    new ApiException("Enter a valid Minecraft username (1-16 letters, numbers, or _).", false)
             );
         }
 
@@ -259,7 +259,7 @@ public final class MinecraftServicesClient {
         return sendStringAsync(lookupRequest).thenCompose(response -> {
             if (response.statusCode() == 204 || response.statusCode() == 404) {
                 return CompletableFuture.failedFuture(
-                        new ApiException("Player \"" + username + "\" was not found.", 404, false)
+                        new ApiException("Player \"" + username + "\" was not found.", false)
                 );
             }
             try {
@@ -268,7 +268,7 @@ public final class MinecraftServicesClient {
                 String uuid = getString(root, "id", "").trim();
                 String canonicalName = getString(root, "name", username).trim();
                 if (!UUID_HEX_PATTERN.matcher(uuid).matches()) {
-                    throw new ApiException("Unexpected profile response from Mojang.", -1, false);
+                    throw new ApiException("Unexpected profile response from Mojang.", false);
                 }
                 HttpRequest sessionRequest = HttpRequest.newBuilder(URI.create(SESSION_PROFILE_URL + uuid))
                         .timeout(REQUEST_TIMEOUT)
@@ -281,7 +281,7 @@ public final class MinecraftServicesClient {
                         SkinInfo resolved = parseSessionSkin(sessionResponse.body(), canonicalName);
                         String normalizedUrl = SkinCache.normalizeTextureUrl(resolved.url());
                         if (normalizedUrl == null) {
-                            throw new ApiException("Blocked invalid or unexpected skin texture URL.", -1, false);
+                            throw new ApiException("Blocked invalid or unexpected skin texture URL.", false);
                         }
                         return downloadTexture(normalizedUrl)
                                 .thenApply(bytes -> new ResolvedSkin(canonicalName, resolved.variant(), normalizedUrl, bytes));
@@ -337,13 +337,13 @@ public final class MinecraftServicesClient {
                     }
                     if (redirectsLeft <= 0) {
                         return CompletableFuture.failedFuture(
-                                new ApiException("Too many redirects while loading skin.", outcome.statusCode(), false)
+                                new ApiException("Too many redirects while loading skin.", false)
                         );
                     }
                     String location = outcome.redirectLocation().trim();
                     if (location.isEmpty()) {
                         return CompletableFuture.failedFuture(
-                                new ApiException("Invalid redirect response while loading skin.", outcome.statusCode(), false)
+                                new ApiException("Invalid redirect response while loading skin.", false)
                         );
                     }
                     URI nextUri;
@@ -524,11 +524,40 @@ public final class MinecraftServicesClient {
         if (statusCode < 200 || statusCode >= 300) {
             closeQuietly(stream);
             SkinMenuClient.LOGGER.warn("Texture download returned HTTP {} for {}", statusCode, redactUrl(safeUri));
-            throw new ApiException("Failed to download skin (HTTP " + statusCode + ").", statusCode, false);
+            throw new ApiException("Failed to download skin (HTTP " + statusCode + ").", false);
         }
         if (stream == null) {
-            throw new ApiException("Failed to download skin (empty response).", statusCode, false);
+            throw new ApiException("Failed to download skin (empty response).", false);
         }
+        try {
+            return readBoundedBytes(
+                    stream,
+                    maxBytes,
+                    "Download timed out while loading skin.",
+                    "Skin file exceeds the size limit (" + formatLimitLabel(maxBytes) + ").",
+                    requirePngEarly
+            );
+        } catch (ApiException e) {
+            throw e;
+        } catch (IOException e) {
+            String message = e.getMessage();
+            if (requirePngEarly && message != null && (message.startsWith("Skin must be")
+                    || message.startsWith("PNG ")
+                    || message.startsWith("File is not a valid PNG"))) {
+                throw new ApiException(message, e);
+            }
+            SkinMenuClient.LOGGER.warn("Failed reading texture stream for {}: {}", redactUrl(safeUri), message);
+            throw new ApiException("Network error while loading skin.", e);
+        }
+    }
+
+    private static byte[] readBoundedBytes(
+            InputStream stream,
+            int maxBytes,
+            String timeoutMessage,
+            String sizeMessage,
+            boolean requirePngEarly
+    ) throws IOException {
         try (InputStream in = stream) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buffer = new byte[8192];
@@ -539,16 +568,16 @@ public final class MinecraftServicesClient {
             int read;
             while ((read = in.read(buffer)) != -1) {
                 if (System.nanoTime() - deadlineNanos > 0L) {
-                    throw new ApiException("Download timed out while loading skin.", -1, false);
+                    throw new ApiException(timeoutMessage, false);
                 }
                 total += read;
                 if (total > maxBytes) {
-                    throw new ApiException("Skin file exceeds the size limit (" + formatLimitLabel(maxBytes) + ").", -1, false);
+                    throw new ApiException(sizeMessage, false);
                 }
                 out.write(buffer, 0, read);
                 if (!headerChecked && out.size() >= 8) {
                     if (!SkinImageUtils.hasPngHeader(out.toByteArray())) {
-                        throw new ApiException("That link does not point to a valid PNG image.", -1, false);
+                        throw new ApiException("That link does not point to a valid PNG image.", false);
                     }
                     headerChecked = true;
                 }
@@ -562,17 +591,6 @@ public final class MinecraftServicesClient {
                 SkinImageUtils.validateSkinIhdr(bytes);
             }
             return bytes;
-        } catch (ApiException e) {
-            throw e;
-        } catch (IOException e) {
-            String message = e.getMessage();
-            if (requirePngEarly && message != null && (message.startsWith("Skin must be")
-                    || message.startsWith("PNG ")
-                    || message.startsWith("File is not a valid PNG"))) {
-                throw new ApiException(message, e);
-            }
-            SkinMenuClient.LOGGER.warn("Failed reading texture stream for {}: {}", redactUrl(safeUri), message);
-            throw new ApiException("Network error while loading skin.", e);
         }
     }
 
@@ -638,7 +656,7 @@ public final class MinecraftServicesClient {
 
     private static ValidatedTarget normalizeAndValidateImportTarget(String rawUrl) {
         if (rawUrl == null || rawUrl.isBlank()) {
-            throw new ApiException("Enter a direct link to a PNG skin file.", -1, false);
+            throw new ApiException("Enter a direct link to a PNG skin file.", false);
         }
         String candidate;
         if (rawUrl.regionMatches(true, 0, "https://", 0, 8)) {
@@ -647,7 +665,7 @@ public final class MinecraftServicesClient {
             candidate = "https://" + rawUrl.substring(7);
         } else if (SCHEME_PREFIX_PATTERN.matcher(rawUrl).matches()
                 || UNSUPPORTED_COLON_SCHEME_PATTERN.matcher(rawUrl).matches()) {
-            throw new ApiException("Unsupported link format. Only web links to PNG skin files are allowed.", -1, false);
+            throw new ApiException("Unsupported link format. Only web links to PNG skin files are allowed.", false);
         } else if (rawUrl.startsWith("//")) {
             candidate = "https:" + rawUrl;
         } else {
@@ -658,37 +676,37 @@ public final class MinecraftServicesClient {
 
     private static ValidatedTarget validatePublicHttpsTarget(String rawUrl) {
         if (rawUrl == null || rawUrl.isBlank()) {
-            throw new ApiException("Enter a direct link to a PNG skin file.", -1, false);
+            throw new ApiException("Enter a direct link to a PNG skin file.", false);
         }
         URI parsed;
         try {
             parsed = URI.create(rawUrl.trim());
         } catch (IllegalArgumentException e) {
-            throw new ApiException("Enter a valid link to a PNG skin file.", -1, false);
+            throw new ApiException("Enter a valid link to a PNG skin file.", false);
         }
         String scheme = parsed.getScheme();
         if (scheme == null || !"https".equalsIgnoreCase(scheme)) {
-            throw new ApiException("Unsupported link format. Only secure web links are allowed.", -1, false);
+            throw new ApiException("Unsupported link format. Only secure web links are allowed.", false);
         }
         if (parsed.getUserInfo() != null && !parsed.getUserInfo().isEmpty()) {
-            throw new ApiException("Links with embedded credentials are not allowed.", -1, false);
+            throw new ApiException("Links with embedded credentials are not allowed.", false);
         }
         int port = parsed.getPort();
         if (port != -1 && port != 443) {
-            throw new ApiException("Only standard HTTPS links are allowed.", -1, false);
+            throw new ApiException("Only standard HTTPS links are allowed.", false);
         }
         String host = parsed.getHost();
         if (host == null || host.isBlank()) {
-            throw new ApiException("Enter a valid link with a host name.", -1, false);
+            throw new ApiException("Enter a valid link with a host name.", false);
         }
         try {
             InetAddress[] addresses = InetAddress.getAllByName(host);
             if (addresses.length == 0) {
-                throw new ApiException("Could not resolve host.", -1, false);
+                throw new ApiException("Could not resolve host.", false);
             }
             for (InetAddress addr : addresses) {
                 if (isBlockedAddress(addr)) {
-                    throw new ApiException("Local or private network links are not allowed.", -1, false);
+                    throw new ApiException("Local or private network links are not allowed.", false);
                 }
             }
             return new ValidatedTarget(parsed, addresses[0]);
@@ -806,7 +824,7 @@ public final class MinecraftServicesClient {
         try {
             JsonObject root = JsonParser.parseString(sessionJson).getAsJsonObject();
             if (!root.has("properties") || !root.get("properties").isJsonArray()) {
-                throw new ApiException(playerName + " has no custom skin.", -1, false);
+                throw new ApiException(playerName + " has no custom skin.", false);
             }
             for (JsonElement element : root.getAsJsonArray("properties")) {
                 if (!element.isJsonObject()) {
@@ -840,7 +858,7 @@ public final class MinecraftServicesClient {
                 }
                 return new SkinInfo("", url, variant, true);
             }
-            throw new ApiException(playerName + " is using a default skin.", -1, false);
+            throw new ApiException(playerName + " is using a default skin.", false);
         } catch (ApiException e) {
             throw e;
         } catch (Exception e) {
@@ -867,7 +885,7 @@ public final class MinecraftServicesClient {
     private static URI normalizeTextureUri(String rawUrl) {
         String normalized = SkinCache.normalizeTextureUrl(rawUrl);
         if (normalized == null) {
-            throw new ApiException("Blocked invalid or unexpected texture URL.", -1, false);
+            throw new ApiException("Blocked invalid or unexpected texture URL.", false);
         }
         return URI.create(normalized);
     }
@@ -894,23 +912,14 @@ public final class MinecraftServicesClient {
         if (stream == null) {
             return new byte[0];
         }
-        try (InputStream in = stream) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buffer = new byte[8192];
-            long deadlineNanos = System.nanoTime() + REQUEST_TIMEOUT.toNanos();
-            int total = 0;
-            int read;
-            while ((read = in.read(buffer)) != -1) {
-                if (System.nanoTime() - deadlineNanos > 0L) {
-                    throw new ApiException("Request to Minecraft services timed out.", -1, false);
-                }
-                total += read;
-                if (total > MAX_API_RESPONSE_BYTES) {
-                    throw new ApiException("Unexpectedly large response from Minecraft services.", -1, false);
-                }
-                out.write(buffer, 0, read);
-            }
-            return out.toByteArray();
+        try {
+            return readBoundedBytes(
+                    stream,
+                    MAX_API_RESPONSE_BYTES,
+                    "Request to Minecraft services timed out.",
+                    "Unexpectedly large response from Minecraft services.",
+                    false
+            );
         } catch (ApiException e) {
             throw e;
         } catch (IOException e) {
@@ -948,20 +957,20 @@ public final class MinecraftServicesClient {
             return;
         }
         if (status == 401) {
-            throw new ApiException("Session expired or unauthorized. Restart the launcher and sign in.", 401, true);
+            throw new ApiException("Session expired or unauthorized. Restart the launcher and sign in.", true);
         }
         if (status == 403) {
             String detail = extractErrorMessage(body);
-            throw new ApiException(detail != null ? detail : "Account is not authorized for this action.", 403, false);
+            throw new ApiException(detail != null ? detail : "Account is not authorized for this action.", false);
         }
         if (status == 429) {
-            throw new ApiException("Rate limited by Minecraft services. Wait a moment and try again.", 429, false);
+            throw new ApiException("Rate limited by Minecraft services. Wait a moment and try again.", false);
         }
         String detail = extractErrorMessage(body);
         if (detail != null && !detail.isBlank()) {
-            throw new ApiException(detail, status, false);
+            throw new ApiException(detail, false);
         }
-        throw new ApiException("Minecraft services returned HTTP " + status + ".", status, false);
+        throw new ApiException("Minecraft services returned HTTP " + status + ".", false);
     }
 
     private static String extractErrorMessage(String body) {

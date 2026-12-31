@@ -16,7 +16,7 @@ public final class SkinCustomizationButton extends Button {
     private static final float PASTEL_SATURATION = 0.55f;
     private static final long RAINBOW_CYCLE_NANOS = 2_400_000_000L;
 
-    // 4-connected clockwise 1px outline around the 10x14 logo silhouette.
+    // Clockwise 1px outline around the 10x14 logo silhouette (rounded outer corners).
     private static final int[] OUTLINE_X = {
             0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
             10, 10, 10, 10, 10, 10,

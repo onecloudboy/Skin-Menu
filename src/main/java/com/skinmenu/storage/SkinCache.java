@@ -370,7 +370,7 @@ public final class SkinCache {
             }
             return new String(chars);
         } catch (NoSuchAlgorithmException e) {
-            return "c_" + Integer.toHexString(normalizedUrl.hashCode());
+            throw new IllegalStateException("SHA-256 unavailable", e);
         }
     }
 
