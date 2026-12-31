@@ -7,7 +7,7 @@ Upgrades the in-game Skin Customization screen so you can change your Minecraft 
 - **In-game skin & cape switching:** Replaces `Options > Skin Customization` with `Skin`, `Cape`, and `Options` tabs (also accessible from Mod Menu, no Fabric API required).
 - **Interactive 3D preview:** Drag to rotate, double-click to reset, flip around, toggle a walk animation, and preview capes or elytra.
 - **Easy skin imports:** Add PNG skins from a file, direct image link, or player username, or drag and drop PNGs onto the menu.
-- **Skin library & history:** Automatically remembers skins you have worn before, detects `Classic` vs `Slim` models, and lets you rename, change models, or delete entries.
+- **Skin library & history:** Automatically remembers skins you have worn before, detects `Classic` vs `Slim` models, and lets you rename, reorder by dragging, change models, or delete entries.
 - **Cape switcher:** View all capes owned on your account and equip or hide them in-game.
 - **Cape on Elytra Only:** Automatically turns your cape on while wearing an elytra and off when you take it off, alongside the vanilla skin part toggles.
 - **Quick rejoin prompt:** After changing your skin or cape on a multiplayer server, offers to rejoin so other players see the update.
@@ -27,7 +27,7 @@ Requires Gradle 9.9.4 (no wrapper script is included in the repository):
 gradle build
 ```
 
-Output JAR: `build/libs/skin-menu-1.5.1-26.2.jar`
+Output JAR: `build/libs/skin-menu-1.6.0-26.2.jar`
 
 ## Notes
 

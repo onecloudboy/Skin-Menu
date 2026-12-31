@@ -132,6 +132,9 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     private static final int FOOTER_HEIGHT = 33;
     private static final int MAX_TEXTURE_UPLOADS_PER_FRAME = 2;
     private static final int MAX_SKIN_NAME_LENGTH = 48;
+    private static final double DRAG_THRESHOLD_PX = 4.0;
+    private static final int DRAG_SCROLL_EDGE_PX = 16;
+    private static final double DRAG_SCROLL_SPEED_PX_PER_SEC = 120.0;
     private static final long STATUS_TRANSIENT_NANOS = 3_500_000_000L;
     private static final long STATUS_FADE_NANOS = 400_000_000L;
 
@@ -160,6 +163,13 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     private String selectedCapeId = NO_CAPE_ID;
     private String renamingSkinId;
     private EditBox renameBox;
+    private String pendingDragSkinId;
+    private double dragPressMouseY;
+    private boolean dragPressWasSelected;
+    private boolean dragPressOnName;
+    private boolean dragReordering;
+    private int dragInsertGap = -1;
+    private long dragLastFrameNanos;
     private String activeAccountSkinUrl;
     private String cachedActiveSkinUrlForKey;
     private String cachedActiveSkinKey;
@@ -189,6 +199,12 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
     private int statusColor = COLOR_LABEL;
     private long statusSetAtNanos;
     private long statusDurationNanos;
+    private String cachedStatusText;
+    private int cachedStatusMaxW = -1;
+    private String cachedStatusLine1 = "";
+    private String cachedStatusLine2;
+    private boolean cachedStatusTruncated;
+    private int cachedStatusBoxW;
 
     private final SkinPreviewWidget.State previewState = new SkinPreviewWidget.State();
 
@@ -267,6 +283,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             this.closed = false;
         }
         cancelRename();
+        cancelSkinDrag();
         clearWidgets();
         this.previewOverlayButtons.clear();
         this.animationButton = null;
@@ -685,6 +702,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             return;
         }
         commitRename();
+        cancelSkinDrag();
         this.activeTab = tab;
         if (this.previewWidget != null) {
             if (tab == Tab.CAPE) {
@@ -1025,6 +1043,9 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 cancelRename();
             }
         }
+        if (this.pendingDragSkinId != null && findNonCurrentSavedIndex(this.pendingDragSkinId) < 0) {
+            cancelSkinDrag();
+        }
         return !previousSelection.equals(this.selectedSkinId);
     }
 
@@ -1306,6 +1327,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             return;
         }
         cancelRename();
+        cancelSkinDrag();
         this.minecraft.gui.setScreen(new ImportSkinScreen(this));
     }
 
@@ -1515,6 +1537,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             return;
         }
         cancelRename();
+        cancelSkinDrag();
         SkinOption selected = findSkinOption(this.selectedSkinId);
         if (selected == null) {
             return;
@@ -1555,6 +1578,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             return;
         }
         commitRename();
+        cancelSkinDrag();
         if (this.busy) {
             return;
         }
@@ -2058,16 +2082,68 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             return;
         }
 
-        String displayText = truncateWithEllipsis(fullText, maxW);
-        boolean truncated = !displayText.equals(fullText);
+        if (!fullText.equals(this.cachedStatusText) || maxW != this.cachedStatusMaxW) {
+            updateStatusWrapCache(fullText, maxW);
+        }
 
-        int statusY = this.doneY + (BUTTON_HEIGHT - this.font.lineHeight) / 2;
+        int lineH = this.font.lineHeight;
         int color = (alpha << 24) | (this.statusColor & 0x00FFFFFF);
-        graphics.text(this.font, displayText, statusX, statusY, color, true);
+        int topY;
+        int totalH;
+        if (this.cachedStatusLine2 == null) {
+            topY = this.doneY + (BUTTON_HEIGHT - lineH) / 2;
+            totalH = lineH;
+            graphics.text(this.font, this.cachedStatusLine1, statusX, topY, color, true);
+        } else {
+            totalH = lineH * 2 + 1;
+            topY = this.doneY + (BUTTON_HEIGHT - totalH) / 2;
+            graphics.text(this.font, this.cachedStatusLine1, statusX, topY, color, true);
+            graphics.text(this.font, this.cachedStatusLine2, statusX, topY + lineH + 1, color, true);
+        }
 
-        if (truncated && isInsideRect(mouseX, mouseY, statusX, statusY, Math.min(maxW, this.font.width(displayText)), this.font.lineHeight)) {
+        if (this.cachedStatusTruncated && isInsideRect(mouseX, mouseY, statusX, topY, this.cachedStatusBoxW, totalH)) {
             graphics.setTooltipForNextFrame(this.font, this.statusMessage, mouseX, mouseY);
         }
+    }
+
+    private void updateStatusWrapCache(String fullText, int maxW) {
+        this.cachedStatusText = fullText;
+        this.cachedStatusMaxW = maxW;
+        if (this.font.width(fullText) <= maxW) {
+            this.cachedStatusLine1 = fullText;
+            this.cachedStatusLine2 = null;
+            this.cachedStatusTruncated = false;
+            this.cachedStatusBoxW = this.font.width(fullText);
+            return;
+        }
+        String fit = this.font.plainSubstrByWidth(fullText, maxW);
+        int lastSpace = fit.lastIndexOf(' ');
+        int splitIndex;
+        if (lastSpace > 0) {
+            splitIndex = lastSpace;
+            this.cachedStatusLine1 = fit.substring(0, lastSpace).trim();
+        } else {
+            splitIndex = Math.max(1, fit.length());
+            this.cachedStatusLine1 = fullText.substring(0, splitIndex);
+        }
+        String rest = fullText.substring(splitIndex).trim();
+        if (rest.isEmpty()) {
+            this.cachedStatusLine2 = null;
+            this.cachedStatusTruncated = false;
+            this.cachedStatusBoxW = Math.min(maxW, this.font.width(this.cachedStatusLine1));
+            return;
+        }
+        if (this.font.width(rest) <= maxW) {
+            this.cachedStatusLine2 = rest;
+            this.cachedStatusTruncated = false;
+        } else {
+            this.cachedStatusLine2 = truncateWithEllipsis(rest, maxW);
+            this.cachedStatusTruncated = true;
+        }
+        this.cachedStatusBoxW = Math.min(maxW, Math.max(
+                this.font.width(this.cachedStatusLine1),
+                this.font.width(this.cachedStatusLine2)
+        ));
     }
 
     private void renderSkinList(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
@@ -2081,11 +2157,26 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         int pad = 4;
         int innerW = this.listW - pad * 2 - (getSkinMaxScroll() > 0 ? 6 : 0);
         boolean hoverRenameHint = false;
+        SkinOption draggedOption = null;
+        int dropLineY = -1;
+
+        if (this.dragReordering) {
+            updateDragAutoScroll(mouseY);
+            this.dragInsertGap = computeSkinDropGap(mouseY);
+        }
 
         graphics.enableScissor(this.listX + 1, this.listY + 1, this.listX + this.listW - 1, this.listY + this.listH - 1);
         try {
             int yCursor = this.listY + pad - (int) this.skinScrollOffset;
             boolean insideList = isInsideList(mouseX, mouseY);
+            int savedIdx = 0;
+            int lastSavedEndY = -1;
+            int draggedSrcIdx = this.dragReordering ? findNonCurrentSavedIndex(this.pendingDragSkinId) : -1;
+            boolean showDropLine = this.dragReordering
+                    && draggedSrcIdx >= 0
+                    && this.dragInsertGap >= 0
+                    && this.dragInsertGap != draggedSrcIdx
+                    && this.dragInsertGap != draggedSrcIdx + 1;
 
             if (hasSyntheticCurrentRow()) {
                 Identifier currentTex = this.skinTextureIds.get(CURRENT_SKIN_ID);
@@ -2101,9 +2192,9 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 String currentLabel = currentRowLabel();
                 String currentBadge = capitalizeVariant(getDisplayedModelVariant(null));
                 boolean currentSelected = CURRENT_SKIN_ID.equals(this.selectedSkinId);
-                boolean currentHovered = insideList && isInsideRect(mouseX, mouseY, this.listX + pad, yCursor, innerW, SKIN_ROW_HEIGHT);
+                boolean currentHovered = !this.dragReordering && insideList && isInsideRect(mouseX, mouseY, this.listX + pad, yCursor, innerW, SKIN_ROW_HEIGHT);
                 boolean editingCurrent = CURRENT_SKIN_ID.equals(this.renamingSkinId) && this.renameBox != null;
-                if (!editingCurrent && currentSelected && !isRenaming() && !this.busy && currentHovered
+                if (!this.dragReordering && !editingCurrent && currentSelected && !isRenaming() && !this.busy && currentHovered
                         && isCurrentRowRenameable()
                         && isOverNameRect(mouseX, mouseY, this.listX + pad, yCursor, innerW, currentLabel, currentBadge)) {
                     hoverRenameHint = true;
@@ -2120,6 +2211,10 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             }
 
             for (SkinOption option : this.skinOptions) {
+                boolean isNonCurrentSaved = option.kind() == OptionKind.SAVED && !option.isCurrent();
+                if (isNonCurrentSaved && showDropLine && savedIdx == this.dragInsertGap) {
+                    dropLineY = yCursor - 2;
+                }
                 boolean nearViewport = (yCursor + SKIN_ROW_HEIGHT >= this.listY - 80) && (yCursor <= this.listY + this.listH + 80);
                 Identifier tex = this.skinTextureIds.get(option.id());
                 if (option.kind() == OptionKind.CACHED && tex == null
@@ -2129,9 +2224,13 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                     ensureRemoteSkinLoaded(option.cachedEntry().url(), option.id(), option.cachedEntry().name());
                 }
                 boolean selected = option.id().equals(this.selectedSkinId);
-                boolean hovered = insideList && isInsideRect(mouseX, mouseY, this.listX + pad, yCursor, innerW, SKIN_ROW_HEIGHT);
+                boolean hovered = !this.dragReordering && insideList && isInsideRect(mouseX, mouseY, this.listX + pad, yCursor, innerW, SKIN_ROW_HEIGHT);
                 boolean editing = option.id().equals(this.renamingSkinId) && this.renameBox != null;
-                if (!editing && selected && !isRenaming() && !this.busy && hovered
+                boolean isDraggedRow = this.dragReordering && option.id().equals(this.pendingDragSkinId);
+                if (isDraggedRow) {
+                    draggedOption = option;
+                }
+                if (!this.dragReordering && !editing && selected && !isRenaming() && !this.busy && hovered
                         && isOverNameRect(mouseX, mouseY, this.listX + pad, yCursor, innerW, option.name(), option.badgeText())) {
                     hoverRenameHint = true;
                 }
@@ -2140,10 +2239,27 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
                 String currentSuffix = option.isCurrent() && !alreadyNamedCurrent ? " (Current)" : null;
                 drawSkinRow(graphics, this.listX + pad, yCursor, innerW, tex, option.name(), option.badgeText(),
                         selected, hovered, editing, titleColor, currentSuffix);
+                if (isDraggedRow) {
+                    graphics.fill(this.listX + pad, yCursor, this.listX + pad + innerW, yCursor + SKIN_ROW_HEIGHT, 0x88000000);
+                }
                 if (editing) {
                     drawInlineRenameBox(graphics, mouseX, mouseY, partialTick, this.listX + pad, yCursor);
                 }
                 yCursor += SKIN_ROW_HEIGHT + ROW_GAP;
+                if (isNonCurrentSaved) {
+                    savedIdx++;
+                    lastSavedEndY = yCursor;
+                }
+            }
+
+            if (showDropLine && savedIdx == this.dragInsertGap && lastSavedEndY >= 0) {
+                dropLineY = lastSavedEndY - 2;
+            }
+            if (dropLineY >= 0) {
+                int lineX = this.listX + pad;
+                graphics.fill(lineX, dropLineY, lineX + innerW, dropLineY + 2, COLOR_WHITE);
+                graphics.fill(lineX, dropLineY - 1, lineX + 2, dropLineY + 3, COLOR_WHITE);
+                graphics.fill(lineX + innerW - 2, dropLineY - 1, lineX + innerW, dropLineY + 3, COLOR_WHITE);
             }
 
             if (this.skinOptions.isEmpty()) {
@@ -2155,6 +2271,26 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             }
         } finally {
             graphics.disableScissor();
+        }
+        if (draggedOption != null) {
+            int ghostY = Mth.clamp(mouseY - SKIN_ROW_HEIGHT / 2, this.listY + 1, this.listY + this.listH - SKIN_ROW_HEIGHT - 1);
+            int ghostX = this.listX + pad;
+            Identifier tex = this.skinTextureIds.get(draggedOption.id());
+            graphics.fill(ghostX, ghostY, ghostX + innerW, ghostY + SKIN_ROW_HEIGHT, 0xCC222222);
+            graphics.outline(ghostX, ghostY, innerW, SKIN_ROW_HEIGHT, COLOR_WHITE);
+            int headX = ghostX + 4;
+            int headY = ghostY + 4;
+            if (tex != null) {
+                graphics.blit(RenderPipelines.GUI_TEXTURED, tex, headX, headY, 8.0f, 8.0f, 20, 20, 8, 8, 64, 64);
+                graphics.blit(RenderPipelines.GUI_TEXTURED, tex, headX, headY, 40.0f, 8.0f, 20, 20, 8, 8, 64, 64);
+            } else {
+                graphics.fill(headX, headY, headX + 20, headY + 20, 0xFF3A3A3A);
+            }
+            int badgeW = this.font.width(draggedOption.badgeText());
+            int maxTitleW = Math.max(20, innerW - 34 - badgeW - 6);
+            String clipped = this.font.plainSubstrByWidth(draggedOption.name(), maxTitleW);
+            graphics.text(this.font, clipped, headX + 26, ghostY + 10, COLOR_WHITE, false);
+            graphics.text(this.font, draggedOption.badgeText(), ghostX + innerW - badgeW - 6, ghostY + 10, COLOR_LABEL, false);
         }
         drawScrollbar(graphics, this.listX + this.listW - 5, this.listY + 2, this.listH - 4, this.skinScrollOffset, getSkinMaxScroll());
         if (hoverRenameHint) {
@@ -2378,11 +2514,55 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         if (isRenaming() && this.renameBox.mouseDragged(event, dragX, dragY)) {
             return true;
         }
+        if (event.button() == 0 && this.pendingDragSkinId != null) {
+            if (this.busy || this.activeTab != Tab.SKIN) {
+                cancelSkinDrag();
+                return false;
+            }
+            if (!this.dragReordering && Math.abs(event.y() - this.dragPressMouseY) >= DRAG_THRESHOLD_PX) {
+                if (countNonCurrentSaved() >= 2) {
+                    this.dragReordering = true;
+                    cancelRename();
+                } else {
+                    cancelSkinDrag();
+                    return false;
+                }
+            }
+            if (this.dragReordering) {
+                this.dragInsertGap = computeSkinDropGap(event.y());
+                return true;
+            }
+        }
         return super.mouseDragged(event, dragX, dragY);
     }
 
     @Override
+    public boolean mouseReleased(MouseButtonEvent event) {
+        if (event.button() == 0 && this.pendingDragSkinId != null) {
+            String dragId = this.pendingDragSkinId;
+            boolean wasReordering = this.dragReordering;
+            int gap = this.dragInsertGap;
+            boolean openRename = this.dragPressWasSelected && this.dragPressOnName && !wasReordering && !this.busy;
+            cancelSkinDrag();
+            if (wasReordering) {
+                commitSkinReorder(dragId, gap);
+                return true;
+            }
+            if (openRename && this.activeTab == Tab.SKIN) {
+                openRenameForSkinId(dragId);
+                return true;
+            }
+            return true;
+        }
+        return super.mouseReleased(event);
+    }
+
+    @Override
     public boolean keyPressed(KeyEvent event) {
+        if (event.key() == InputConstants.KEY_ESCAPE && (this.dragReordering || this.pendingDragSkinId != null)) {
+            cancelSkinDrag();
+            return true;
+        }
         if (isRenaming()) {
             if (event.key() == InputConstants.KEY_RETURN || event.key() == InputConstants.KEY_NUMPADENTER) {
                 commitRename();
@@ -2430,8 +2610,21 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
 
         for (SkinOption option : this.skinOptions) {
             if (isInsideRect(mouseX, mouseY, this.listX + pad, yCursor, innerW, SKIN_ROW_HEIGHT)) {
-                if (option.id().equals(this.selectedSkinId) && !this.busy
-                        && isOverNameRect(mouseX, mouseY, this.listX + pad, yCursor, innerW, option.name(), option.badgeText())) {
+                boolean wasSelected = option.id().equals(this.selectedSkinId);
+                boolean onName = isOverNameRect(mouseX, mouseY, this.listX + pad, yCursor, innerW, option.name(), option.badgeText());
+                if (option.kind() == OptionKind.SAVED && !option.isCurrent() && !this.busy) {
+                    this.pendingDragSkinId = option.id();
+                    this.dragPressMouseY = mouseY;
+                    this.dragPressWasSelected = wasSelected;
+                    this.dragPressOnName = onName;
+                    this.dragReordering = false;
+                    this.dragInsertGap = -1;
+                    this.dragLastFrameNanos = 0L;
+                    this.selectedSkinId = option.id();
+                    updateButtonStates();
+                    return true;
+                }
+                if (wasSelected && !this.busy && onName) {
                     openRenameBox(option.id(), option.name(), option.badgeText(), this.listX + pad, yCursor, innerW);
                     return true;
                 }
@@ -2443,6 +2636,120 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
             yCursor += SKIN_ROW_HEIGHT + ROW_GAP;
         }
         return false;
+    }
+
+    private void cancelSkinDrag() {
+        this.pendingDragSkinId = null;
+        this.dragReordering = false;
+        this.dragInsertGap = -1;
+        this.dragPressWasSelected = false;
+        this.dragPressOnName = false;
+        this.dragLastFrameNanos = 0L;
+    }
+
+    private int countNonCurrentSaved() {
+        int count = 0;
+        for (SkinOption option : this.skinOptions) {
+            if (option.kind() == OptionKind.SAVED && !option.isCurrent()) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private int findNonCurrentSavedIndex(String id) {
+        if (id == null) {
+            return -1;
+        }
+        int idx = 0;
+        for (SkinOption option : this.skinOptions) {
+            if (option.kind() == OptionKind.SAVED && !option.isCurrent()) {
+                if (option.id().equals(id)) {
+                    return idx;
+                }
+                idx++;
+            }
+        }
+        return -1;
+    }
+
+    private int computeSkinDropGap(double mouseY) {
+        int pad = 4;
+        int yCursor = this.listY + pad - (int) this.skinScrollOffset;
+        if (hasSyntheticCurrentRow()) {
+            yCursor += SKIN_ROW_HEIGHT + ROW_GAP;
+        }
+        int savedIdx = 0;
+        for (SkinOption option : this.skinOptions) {
+            if (option.kind() == OptionKind.SAVED && !option.isCurrent()) {
+                double midY = yCursor + SKIN_ROW_HEIGHT * 0.5;
+                if (mouseY < midY) {
+                    return savedIdx;
+                }
+                savedIdx++;
+            }
+            yCursor += SKIN_ROW_HEIGHT + ROW_GAP;
+        }
+        return savedIdx;
+    }
+
+    private void updateDragAutoScroll(int mouseY) {
+        long now = System.nanoTime();
+        double dt = 0.0;
+        if (this.dragLastFrameNanos != 0L) {
+            dt = Mth.clamp((now - this.dragLastFrameNanos) / 1_000_000_000.0, 0.0, 0.05);
+        }
+        this.dragLastFrameNanos = now;
+        double maxScroll = getSkinMaxScroll();
+        if (maxScroll <= 0.0 || dt <= 0.0) {
+            return;
+        }
+        if (mouseY < this.listY + DRAG_SCROLL_EDGE_PX) {
+            this.skinScrollOffset = Mth.clamp(this.skinScrollOffset - DRAG_SCROLL_SPEED_PX_PER_SEC * dt, 0.0, maxScroll);
+        } else if (mouseY > this.listY + this.listH - DRAG_SCROLL_EDGE_PX) {
+            this.skinScrollOffset = Mth.clamp(this.skinScrollOffset + DRAG_SCROLL_SPEED_PX_PER_SEC * dt, 0.0, maxScroll);
+        }
+    }
+
+    private void commitSkinReorder(String draggedId, int gap) {
+        List<String> nonCurrentSavedIds = new ArrayList<>();
+        for (SkinOption option : this.skinOptions) {
+            if (option.kind() == OptionKind.SAVED && !option.isCurrent()) {
+                nonCurrentSavedIds.add(option.id());
+            }
+        }
+        int srcIdx = nonCurrentSavedIds.indexOf(draggedId);
+        if (srcIdx < 0 || nonCurrentSavedIds.size() < 2 || gap < 0 || gap > nonCurrentSavedIds.size()) {
+            return;
+        }
+        if (gap == srcIdx || gap == srcIdx + 1) {
+            return;
+        }
+        nonCurrentSavedIds.remove(srcIdx);
+        int insertIdx = gap > srcIdx ? gap - 1 : gap;
+        nonCurrentSavedIds.add(insertIdx, draggedId);
+        if (SkinMenuClient.library().reorderSubset(nonCurrentSavedIds)) {
+            this.savedSkins = SkinMenuClient.library().getEntries();
+            rebuildSkinOptions();
+            this.selectedSkinId = draggedId;
+            updateButtonStates();
+        }
+    }
+
+    private void openRenameForSkinId(String id) {
+        int pad = 4;
+        int innerW = this.listW - pad * 2 - (getSkinMaxScroll() > 0 ? 6 : 0);
+        int yCursor = this.listY + pad - (int) this.skinScrollOffset;
+        if (hasSyntheticCurrentRow()) {
+            yCursor += SKIN_ROW_HEIGHT + ROW_GAP;
+        }
+        for (SkinOption option : this.skinOptions) {
+            if (option.id().equals(id)) {
+                openRenameBox(option.id(), option.name(), option.badgeText(), this.listX + pad, yCursor, innerW);
+                return;
+            }
+            yCursor += SKIN_ROW_HEIGHT + ROW_GAP;
+        }
     }
 
     private boolean isRenaming() {
@@ -2719,6 +3026,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         this.statusColor = color;
         this.statusSetAtNanos = 0L;
         this.statusDurationNanos = 0L;
+        this.cachedStatusMaxW = -1;
     }
 
     private void setTransientStatus(Component message, int color) {
@@ -2726,6 +3034,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         this.statusColor = color;
         this.statusSetAtNanos = System.nanoTime();
         this.statusDurationNanos = STATUS_TRANSIENT_NANOS;
+        this.cachedStatusMaxW = -1;
     }
 
     private void clearStatus() {
@@ -2733,6 +3042,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         this.statusColor = COLOR_LABEL;
         this.statusSetAtNanos = 0L;
         this.statusDurationNanos = 0L;
+        this.cachedStatusMaxW = -1;
     }
 
     private static String skinCacheKey(SkinEntry entry) {
@@ -2755,7 +3065,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
 
     private static String friendlyError(Throwable error) {
         if (error == null || error.getMessage() == null || error.getMessage().isBlank()) {
-            return "Request failed. Check your connection and try again.";
+            return "Request failed. Check connection.";
         }
         return error.getMessage();
     }
@@ -2771,6 +3081,7 @@ public final class SkinMenuScreen extends SkinCustomizationScreen {
         this.pendingRemoteSlotIds.clear();
         this.loadingCapeIds.clear();
         cancelRename();
+        cancelSkinDrag();
         super.removed();
     }
 }

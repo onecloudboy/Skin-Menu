@@ -13,8 +13,12 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
@@ -328,6 +332,46 @@ public final class SkinLibrary {
             cleaned = cleaned.substring(0, MAX_NAME_LENGTH).trim();
         }
         return cleaned.isEmpty() ? null : cleaned;
+    }
+
+    public synchronized boolean reorderSubset(List<String> orderedIds) {
+        if (!this.loaded) {
+            load();
+        }
+        if (orderedIds == null || orderedIds.size() < 2) {
+            return false;
+        }
+        Map<String, SkinEntry> byId = new HashMap<>(this.entries.size());
+        for (SkinEntry entry : this.entries) {
+            byId.put(entry.id(), entry);
+        }
+        List<SkinEntry> orderedEntries = new ArrayList<>(orderedIds.size());
+        Set<String> targetIds = new HashSet<>(orderedIds.size());
+        for (String id : orderedIds) {
+            SkinEntry entry = id != null ? byId.get(id) : null;
+            if (entry != null && targetIds.add(id)) {
+                orderedEntries.add(entry);
+            }
+        }
+        if (orderedEntries.size() < 2) {
+            return false;
+        }
+        boolean changed = false;
+        int cursor = 0;
+        for (int i = 0; i < this.entries.size() && cursor < orderedEntries.size(); i++) {
+            SkinEntry current = this.entries.get(i);
+            if (targetIds.contains(current.id())) {
+                SkinEntry replacement = orderedEntries.get(cursor++);
+                if (!current.id().equals(replacement.id())) {
+                    this.entries.set(i, replacement);
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            JsonFileUtils.writeAtomic(this.configDir, this.indexFile, this.entries, LIST_TYPE);
+        }
+        return changed;
     }
 
     public synchronized boolean delete(String id) {

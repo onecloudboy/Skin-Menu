@@ -157,7 +157,7 @@ public final class MinecraftServicesClient {
     private String requireToken() {
         String token = currentToken();
         if (token == null || token.isBlank() || "0".equals(token)) {
-            throw new ApiException("Offline session: sign in via launcher to sync with your account.", true);
+            throw new ApiException("Offline: sign in via launcher to sync.", true);
         }
         return token;
     }
@@ -898,7 +898,7 @@ public final class MinecraftServicesClient {
                         if (cause instanceof InterruptedException) {
                             throw new ApiException("Request interrupted.", cause);
                         }
-                        throw new ApiException("Could not reach Minecraft services. Check your connection.", cause);
+                        throw new ApiException("Can't reach Mojang. Check connection.", cause);
                     }
                     return response;
                 })
@@ -916,14 +916,14 @@ public final class MinecraftServicesClient {
             return readBoundedBytes(
                     stream,
                     MAX_API_RESPONSE_BYTES,
-                    "Request to Minecraft services timed out.",
-                    "Unexpectedly large response from Minecraft services.",
+                    "Request to Mojang timed out.",
+                    "Response from Mojang was too large.",
                     false
             );
         } catch (ApiException e) {
             throw e;
         } catch (IOException e) {
-            throw new ApiException("Could not reach Minecraft services. Check your connection.", e);
+            throw new ApiException("Can't reach Mojang. Check connection.", e);
         }
     }
 
@@ -957,14 +957,14 @@ public final class MinecraftServicesClient {
             return;
         }
         if (status == 401) {
-            throw new ApiException("Session expired or unauthorized. Restart the launcher and sign in.", true);
+            throw new ApiException("Session expired. Restart launcher to sign in.", true);
         }
         if (status == 403) {
             String detail = extractErrorMessage(body);
             throw new ApiException(detail != null ? detail : "Account is not authorized for this action.", false);
         }
         if (status == 429) {
-            throw new ApiException("Rate limited by Minecraft services. Wait a moment and try again.", false);
+            throw new ApiException("Rate limited. Wait a moment and retry.", false);
         }
         String detail = extractErrorMessage(body);
         if (detail != null && !detail.isBlank()) {
